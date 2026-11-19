@@ -52,12 +52,33 @@ void TIMER_Init(void)
 
 int TIMER_GetTimeInUS(void)
 {
+    /* msTicks e SysTick->VAL são lidos separadamente, então o SysTick pode dar
+     * a volta entre as duas leituras e o tempo pular 1 ms para frente ou para
+     * trás (já aconteceu: uma inferência de 321 us foi medida como -678 us).
+     * - Se a interrupção rodar no meio, msTicks muda: lê tudo de novo.
+     * - Se o SysTick já deu a volta mas a interrupção ainda está pendente,
+     *   msTicks está atrasado: conta esse 1 ms aqui. VAL alto (contador recém
+     *   recarregado) indica que a volta foi antes da leitura de VAL. */
+    uint32_t ms;
+    uint32_t val;
+    uint32_t pending;
+    do
+    {
+        ms      = msTicks;
+        val     = SysTick->VAL;
+        pending = SCB->ICSR & SCB_ICSR_PENDSTSET_Msk;
+    } while (ms != msTicks);
+    if (pending && val > (SysTick->LOAD / 2U))
+    {
+        ms++;
+    }
+
 #if (defined(CPU_MIMXRT2663AHP8A) || defined(CPU_MIMXRT2663CHPAA) || defined(CPU_MIMXRT2663CVVAA) || defined(CPU_MIMXRT2663DHPAA) || defined(CPU_MIMXRT2663DVVAA) || defined(CPU_MIMXRT2663XHP8A) || defined(CPU_MIMXRT2663XVV8A))
-    int us = (CLOCK_GetRootClockFreq(kCLOCK_Root_CMPT_cpu_clk)/1000 - SysTick->VAL) / (CLOCK_GetRootClockFreq(kCLOCK_Root_CMPT_cpu_clk) / 1000000);
+    int us = (CLOCK_GetRootClockFreq(kCLOCK_Root_CMPT_cpu_clk)/1000 - val) / (CLOCK_GetRootClockFreq(kCLOCK_Root_CMPT_cpu_clk) / 1000000);
 #else
-    int us = ((SystemCoreClock / 1000) - SysTick->VAL) / (SystemCoreClock / 1000000);
+    int us = ((SystemCoreClock / 1000) - val) / (SystemCoreClock / 1000000);
 #endif
-    us += msTicks * 1000;
+    us += ms * 1000;
     return us;
 }
 

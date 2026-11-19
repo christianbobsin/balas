@@ -169,4 +169,18 @@ python python_scripts/npu/run_nxp.py aleatorio --modelos kws --max-variantes 50
 python python_scripts/npu/run_nxp.py completo --modelos kws
 ```
 
+### 3. Duas placas em paralelo
+Rode uma instância por placa, cada uma em um terminal, com `--porta` apontando para a placa e modelos **diferentes** em cada uma (cada modelo grava o seu próprio CSV; o mesmo modelo nas duas placas ao mesmo tempo corromperia o CSV). Use os caminhos de `/dev/serial/by-id/`, que não mudam quando as placas são replugadas:
+
+```bash
+ls -l /dev/serial/by-id/   # o número de série do MCU-Link aparece no nome
+
+# terminal 1
+python python_scripts/npu/run_nxp.py completo --modelos kws,ic --porta /dev/serial/by-id/usb-NXP_..._<SERIE_A>-if02
+# terminal 2
+python python_scripts/npu/run_nxp.py completo --modelos vww,ad --porta /dev/serial/by-id/usb-NXP_..._<SERIE_B>-if02
+```
+
+O script descobre o probe da placa a partir da porta e o passa ao `deploy.sh` (ele vence o `PROBE_SERIAL` do `.balas.env`). Cada placa compila numa cópia própria do firmware em `cpp-project/npu-placas/<probe>/` (criada a partir de `cpp-project/npu-tflite-test`, que precisa ter sido compilado uma vez na IDE), e as gravações se revezam para não derrubarem uma à outra no LinkServer.
+
 Os resultados comparativos pareados e o cálculo de speedup (`CPU_us / NPU_us`) são salvos em `artifacts/cpu_vs_npu/`. Para mais detalhes de configuração e arquitetura, consulte [`docs/026_tutorial-npu-mcxn947.md`](docs/026_tutorial-npu-mcxn947.md).

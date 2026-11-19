@@ -27,6 +27,8 @@ import tensorflow as tf
 #
 # O grid controla a largura geral (alpha / largura base), a profundidade dos blocos centrais
 # (middle_blocks, onde o padrão é 5 para totalizar 13 blocos) e o kernel depthwise.
+# O kernel depthwise é limitado ao tamanho do mapa de entrada de cada bloco: com
+# kernel_size=5, o último bloco (mapa 3x3) usa 3x3. Ver _capped_kernel().
 GRID_KEYS = (
     "alpha",
     "middle_blocks",
@@ -88,6 +90,20 @@ def _round_filters(filters: int, alpha: float, min_depth: int = 8) -> int:
     return max(min_depth, int(filters))
 
 
+def _capped_kernel(kernel_size: int, tensor) -> int:
+    """Limita o kernel depthwise ao tamanho do mapa de entrada.
+
+    Com padding 'same', um kernel 3x3 sobre um mapa 3x3 já faz cada saída ver o
+    mapa inteiro; um 5x5 ali só acrescenta pesos que multiplicam o padding de
+    zeros. Além disso, o neutron_compiler 3.2.2 gera código inválido para
+    DEPTHWISE_CONV_2D 5x5 sobre mapa 3x3 (último bloco do VWW): a NPU falha
+    (invoke_failed) ou trava, conforme o número de canais. Ver
+    artifacts/cpu_vs_npu/vww_dse_novo.csv (antes da correção).
+    """
+    altura, largura = (int(d) for d in tensor.shape[1:3])
+    return min(kernel_size, altura, largura)
+
+
 def build_and_quantize_model(
     config: dict,
     variant_name: str,
@@ -123,7 +139,7 @@ def build_and_quantize_model(
         pw_ch = _round_filters(point_filters, alpha)
         # Depthwise
         tensor = tf.keras.layers.DepthwiseConv2D(
-            kernel_size=kernel_size,
+            kernel_size=_capped_kernel(kernel_size, tensor),
             strides=stride,
             padding="same",
             name=f"block_{block_id}_dw",

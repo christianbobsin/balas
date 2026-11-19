@@ -94,11 +94,20 @@ MODELOS = {
            "dse_novo": "configs/cpu_vs_npu/ad_dse_novo.toml"},
 }
 
-FIRMWARE_DIR = REPO_ROOT / "cpp-project" / "npu-tflite-test"
-FIRMWARE_BUILD_DIR = FIRMWARE_DIR / "Debug"
+FIRMWARE_ORIGINAL_DIR = REPO_ROOT / "cpp-project" / "npu-tflite-test"
+# Cada placa compila numa cópia própria do projeto, para duas execuções em
+# paralelo não sobrescreverem o model_data.h nem o .axf uma da outra.
+FIRMWARE_COPIAS_DIR = REPO_ROOT / "cpp-project" / "npu-placas"
 FIRMWARE_PROJECT = "frdmmcxn947_tflm_kws_cm33_core0"
+
+# Definidos por usar_placa() (main) conforme a placa desta execução.
+FIRMWARE_DIR = FIRMWARE_ORIGINAL_DIR
+FIRMWARE_BUILD_DIR = FIRMWARE_DIR / "Debug"
 FIRMWARE_AXF = FIRMWARE_BUILD_DIR / f"{FIRMWARE_PROJECT}.axf"
 MODEL_HEADER = FIRMWARE_DIR / "source" / "model" / "model_data.h"
+PROBE_SERIAL = None
+TMP_DIR = Path("/tmp/balas_cpu_vs_npu")
+TRAVA_GRAVACAO = Path("/tmp/balas_cpu_vs_npu/gravacao.lock")
 TOOLCHAIN_BIN = os.environ.get("MCUX_TOOLCHAIN_BIN", "/usr/local/mcuxpressoide/ide/tools/bin")
 NEUTRON_COMPILER = os.environ.get(
     "NEUTRON_COMPILER", str(Path.home() / "venvs" / "neutron" / "bin" / "neutron_compiler")
@@ -361,6 +370,73 @@ def _ultimas_linhas(texto: str, n: int = 6) -> str:
     return " | ".join(linhas[-n:])
 
 
+def probe_da_porta(porta: str) -> str | None:
+    """Número de série do MCU-Link dono da porta serial (aceita /dev/serial/by-id/...)."""
+    from serial.tools import list_ports
+
+    real = os.path.realpath(porta)
+    for p in list_ports.comports():
+        if os.path.realpath(p.device) == real and p.serial_number:
+            return p.serial_number
+    return None
+
+
+def preparar_copia_firmware(destino: Path) -> None:
+    """Copia npu-tflite-test (com o Debug/ já gerado) para a pasta da placa.
+
+    Os makefiles gerados pela IDE usam caminhos absolutos do projeto original;
+    sem trocá-los, a cópia compilaria os fontes e o model_data.h do original.
+    """
+    if not (FIRMWARE_ORIGINAL_DIR / "Debug" / "makefile").exists():
+        raise RuntimeError(
+            f"{FIRMWARE_ORIGINAL_DIR.relative_to(REPO_ROOT)}/Debug não existe: "
+            "compile o projeto uma vez na MCUXpresso IDE antes"
+        )
+    shutil.copytree(FIRMWARE_ORIGINAL_DIR, destino, dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns(".settings", "Release"))
+    # Com a barra no fim, o caminho original não casa dentro do caminho da cópia.
+    antigo, novo = f"{FIRMWARE_ORIGINAL_DIR}/", f"{destino}/"
+    for arquivo in (destino / "Debug").rglob("*"):
+        if arquivo.name == "makefile" or arquivo.suffix in (".mk", ".d"):
+            texto = arquivo.read_text(encoding="utf-8", errors="surrogateescape")
+            if antigo in texto:
+                arquivo.write_text(texto.replace(antigo, novo), encoding="utf-8",
+                                   errors="surrogateescape")
+
+
+def usar_placa(probe: str | None, sem_placa: bool) -> None:
+    """Aponta firmware, gravação e pasta temporária para a placa desta execução."""
+    global FIRMWARE_DIR, FIRMWARE_BUILD_DIR, FIRMWARE_AXF, MODEL_HEADER, PROBE_SERIAL, TMP_DIR
+    chave = "pc" if sem_placa else (probe or "padrao")
+    TMP_DIR = Path("/tmp/balas_cpu_vs_npu") / chave
+    if sem_placa:
+        return
+    PROBE_SERIAL = probe
+    FIRMWARE_DIR = FIRMWARE_COPIAS_DIR / chave
+    FIRMWARE_BUILD_DIR = FIRMWARE_DIR / "Debug"
+    FIRMWARE_AXF = FIRMWARE_BUILD_DIR / f"{FIRMWARE_PROJECT}.axf"
+    MODEL_HEADER = FIRMWARE_DIR / "source" / "model" / "model_data.h"
+    preparar_copia_firmware(FIRMWARE_DIR)
+
+
+@contextlib.contextmanager
+def trava_gravacao():
+    """Uma gravação por vez entre execuções paralelas (uma por placa).
+
+    As gravações compartilham o servidor redlink do LinkServer; quando uma
+    termina, ele pode derrubar a outra ("server has closed before responding").
+    """
+    import fcntl
+
+    TRAVA_GRAVACAO.parent.mkdir(parents=True, exist_ok=True)
+    with TRAVA_GRAVACAO.open("w") as trava:
+        fcntl.flock(trava, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(trava, fcntl.LOCK_UN)
+
+
 def gravar_firmware(tentativas: int = 3, timeout_s: float = 180) -> None:
     env = dict(os.environ)
     env.update(
@@ -368,13 +444,16 @@ def gravar_firmware(tentativas: int = 3, timeout_s: float = 180) -> None:
         AXF_FILE=str(FIRMWARE_AXF),
         PROJECT_NAME=FIRMWARE_PROJECT,
     )
+    # O probe vai como argumento: no deploy.sh ele vence o PROBE_SERIAL do .balas.env.
+    comando = [str(REPO_ROOT / "deploy.sh")] + ([PROBE_SERIAL] if PROBE_SERIAL else [])
     ultimo = ""
     for tentativa in range(1, tentativas + 1):
         try:
-            proc = subprocess.run(
-                [str(REPO_ROOT / "deploy.sh")], cwd=REPO_ROOT, env=env,
-                capture_output=True, text=True, timeout=timeout_s,
-            )
+            with trava_gravacao():
+                proc = subprocess.run(
+                    comando, cwd=REPO_ROOT, env=env,
+                    capture_output=True, text=True, timeout=timeout_s,
+                )
             if proc.returncode == 0:
                 return
             ultimo = _ultimas_linhas(proc.stdout + proc.stderr, 3)
@@ -549,7 +628,7 @@ def processar_variante(apelido, modo, iteracao, cfg, builder, config, hp_list, h
     erros = []
 
     # 1. Constrói o .tflite original
-    tmp = Path("/tmp/balas_cpu_vs_npu")
+    tmp = TMP_DIR
     tmp.mkdir(parents=True, exist_ok=True)
     with open(os.devnull, "w") as nulo, contextlib.redirect_stdout(nulo), contextlib.redirect_stderr(nulo):
         gerado = builder.build_and_quantize_model(
@@ -656,9 +735,12 @@ _OPERADORES = {"<=": operator.le, "<": operator.lt, "==": operator.eq,
 
 def ler_restricoes(toml_path: Path) -> list[tuple[str, str, str]]:
     """Lê a seção [restricoes] (regras "a <= b") do toml, se existir."""
-    import tomllib
+    try:
+        import tomllib as toml_parser
+    except ImportError:  # Python < 3.11
+        import tomli as toml_parser
     with open(toml_path, "rb") as f:
-        regras = tomllib.load(f).get("restricoes", {}).get("regras", [])
+        regras = toml_parser.load(f).get("restricoes", {}).get("regras", [])
     saida = []
     for regra in regras:
         m = re.fullmatch(r"\s*(\w+)\s*(<=|<|==|>=|>)\s*(\w+)\s*", regra)
@@ -757,6 +839,12 @@ def main() -> int:
 
     _carregar_env()
     porta = args.porta or default_serial_port()
+    probe = None
+    if not args.sem_placa:
+        probe = probe_da_porta(porta)
+        if probe is None:
+            probe = os.environ.get("PROBE_SERIAL") or None
+            print(f"aviso: não achei o probe da porta {porta}; usando PROBE_SERIAL={probe}")
 
     if not Path(NEUTRON_COMPILER).exists():
         print(f"neutron_compiler não encontrado em {NEUTRON_COMPILER} (defina NEUTRON_COMPILER)")
@@ -772,12 +860,20 @@ def main() -> int:
             n = len(combinacoes_validas(load_dse_config(toml_path)["grid"], ler_restricoes(toml_path)))
             print(f"    {a}: {n} combinações no grid ({toml_path.relative_to(REPO_ROOT)})")
     print(f"  backends: {', '.join(args.backends)}")
-    print(f"  placa:    {'NÃO (só PC)' if args.sem_placa else porta}")
+    print(f"  placa:    {'NÃO (só PC)' if args.sem_placa else f'{porta} (probe {probe})'}")
     print(f"  saída:    {SAIDA_DIR.relative_to(REPO_ROOT)}/<modelo>_{args.modo}.csv")
     if not args.sem_placa and not args.sim:
         if input("Continuar? [s/N] ").strip().lower() not in ("s", "sim", "y", "yes"):
             print("Cancelado.")
             return 1
+
+    try:
+        usar_placa(probe, args.sem_placa)
+    except RuntimeError as e:
+        print(e)
+        return 1
+    if not args.sem_placa:
+        print(f"  firmware: {FIRMWARE_DIR.relative_to(REPO_ROOT)}")
 
     try:
         for apelido in apelidos:

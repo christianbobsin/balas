@@ -34,4 +34,4 @@ artifacts/board/*npu*
 cpp-project/npu-tflite-test/Debug/
 cpp-project/npu-tflite-test/Release/
 cpp-project/npu-tflite-test/.settings/
-
+cpp-project/npu-placas/

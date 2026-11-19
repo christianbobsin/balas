@@ -83,7 +83,9 @@ PACKAGE_FLASH_DIR="${PACKAGE_FLASH_DIR:-$PACKAGE_SUPPORT_DIR/Flash}"
 PRECONNECT_SCRIPT="${PRECONNECT_SCRIPT:-$LINKSERVER_ROOT/binaries/ToolScripts/LS_preconnect_MCXN9XX.scp}"
 
 # Optional. If omitted, LinkServer will auto-select the probe when possible.
-PROBE_SERIAL="${PROBE_SERIAL:-${1:-}}"
+# The first argument wins over PROBE_SERIAL from .balas.env, so a caller
+# driving several boards at once can pick the probe for each deploy.
+PROBE_SERIAL="${1:-${PROBE_SERIAL:-}}"
 
 if [[ ! -f "$REDLINK_BIN" ]]; then
     echo "crt_emu_cm_redlink not found: $REDLINK_BIN" >&2
