@@ -136,9 +136,13 @@ NEUTRON_COMPILER = os.environ.get(
 )
 NEUTRON_TARGET = "mcxn94x"
 
-# Arena fixa do firmware. A SRAM principal tem 384 KB; o resto do firmware
-# (heap 32 KB, pilha 8 KB, drivers) usa ~45 KB. O modelo fica na flash.
-ARENA_BYTES = int(os.environ.get("BALAS_NPU_ARENA_BYTES", str(320 * 1024)))
+# Arena fixa do firmware: o máximo que cabe na SRAM principal de 384 KB,
+# depois de .data/.bss do firmware (~3 KB), heap (32 KB) e pilha (8 KB).
+# Sobra ~1 KB; se o firmware crescer e o link estourar, todo modelo vira
+# nao_cabe_ram (falha visível, não silenciosa). Testado em 26/11/2026: as 4
+# referências deram a mesma latência e arena usada que com 320 KB, e modelos
+# que pediam 320-340 KB passaram a rodar.
+ARENA_BYTES = int(os.environ.get("BALAS_NPU_ARENA_BYTES", str(340 * 1024)))
 # Flash 0 tem 1 MB e o código do firmware ocupa ~110 KB.
 FLASH_MODEL_LIMIT = 1024 * 1024 - 140 * 1024
 
