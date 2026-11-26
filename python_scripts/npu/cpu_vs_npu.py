@@ -37,6 +37,22 @@ Uso (rode da raiz do balas):
   #    rodou é uma amostra espalhada do grid, não um canto dele)
   .venv/bin/python python_scripts/npu/cpu_vs_npu.py --modelos kws --modo dse_novo
 
+  # 5) DSE sincronizada com as outras placas: mesmos modelos (hash_id) e mesma
+  #    ordem (iteracao = iteration_index) que run_all_benchmarks.py usa nos
+  #    configs/*.toml. Saída em artifacts/cpu_vs_npu/<modelo>_sincronizado.csv
+  .venv/bin/python python_scripts/npu/cpu_vs_npu.py --modelos all --modo sincronizado --max-variantes 100
+
+  # 6) Duas placas, dois modelos em cada, em rodízio de 30 min por modelo,
+  #    por até 48 h (um terminal por placa; os modelos não podem se repetir
+  #    entre as placas, o script recusa se o CSV já estiver em uso):
+  .venv/bin/python python_scripts/npu/cpu_vs_npu.py --modelos vww,kws --modo sincronizado \\
+      --porta /dev/serial/by-id/<placa-1> --fatia-min 30 --tempo-total-h 48 --sim
+  .venv/bin/python python_scripts/npu/cpu_vs_npu.py --modelos ic,ad --modo sincronizado \\
+      --porta /dev/serial/by-id/<placa-2> --fatia-min 30 --tempo-total-h 48 --sim
+
+Status por backend: um modelo pode rodar só na CPU (ex.: falha_conversao ou
+op_nao_suportado só no grafo da NPU) ou só na NPU; os dois são registrados.
+
 Antes de mexer na placa o script mostra o plano e pede confirmação; --sim
 pula a pergunta (para deixar rodando sozinho). Ctrl+C para com segurança: o
 que já foi medido fica no CSV, e rodar de novo continua de onde parou.
@@ -84,14 +100,20 @@ MODELOS = {
     #   dse        = grids antigos (sorteio), mantidos como estavam
     #   dse_novo   = grids revisados em 29/10/2026 (todas as combinações);
     #                ver docs/028, parte 7
+    #   sincronizado = os mesmos modelos, na mesma ordem, que as outras placas
+    #                medem com run_all_benchmarks.py (ver variantes())
     "kws": {"referencia": "configs/kws_reference.toml", "dse": "configs/kws.toml",
-            "dse_novo": "configs/cpu_vs_npu/kws_dse_novo.toml"},
+            "dse_novo": "configs/cpu_vs_npu/kws_dse_novo.toml",
+            "sincronizado": "configs/kws.toml"},
     "vww": {"referencia": "configs/vww_reference.toml", "dse": "configs/vww.toml",
-            "dse_novo": "configs/cpu_vs_npu/vww_dse_novo.toml"},
+            "dse_novo": "configs/cpu_vs_npu/vww_dse_novo.toml",
+            "sincronizado": "configs/vww.toml"},
     "ic": {"referencia": "configs/cifar_10_reference.toml", "dse": "configs/cifar_10.toml",
-           "dse_novo": "configs/cpu_vs_npu/ic_dse_novo.toml"},
+           "dse_novo": "configs/cpu_vs_npu/ic_dse_novo.toml",
+           "sincronizado": "configs/cifar_10.toml"},
     "ad": {"referencia": "configs/ad_reference.toml", "dse": "configs/ad.toml",
-           "dse_novo": "configs/cpu_vs_npu/ad_dse_novo.toml"},
+           "dse_novo": "configs/cpu_vs_npu/ad_dse_novo.toml",
+           "sincronizado": "configs/ad.toml"},
 }
 
 FIRMWARE_ORIGINAL_DIR = REPO_ROOT / "cpp-project" / "npu-tflite-test"
@@ -126,6 +148,7 @@ FIRMWARE_OPS = {
     "AVERAGE_POOL_2D", "MAX_POOL_2D", "ADD", "MUL", "SUB", "PAD", "RESHAPE",
     "SOFTMAX", "LOGISTIC", "RELU", "RELU6", "MEAN", "QUANTIZE", "DEQUANTIZE",
     "CONCATENATION", "SHAPE", "STRIDED_SLICE", "PACK", "SQUEEZE", "TANH",
+    "LEAKY_RELU", "HARD_SWISH",
 }
 
 SAIDA_DIR = REPO_ROOT / "artifacts" / "cpu_vs_npu"
@@ -140,11 +163,16 @@ CSV_CAMPOS = [
     "cpu_tempos_us", "cpu_arena_usada", "cpu_saida_vs_pc",
     "npu_status", "npu_media_us", "npu_min_us", "npu_max_us", "npu_desvio_us",
     "npu_tempos_us", "npu_arena_usada", "npu_saida_vs_pc",
-    "speedup_cpu_sobre_npu", "erro",
+    "speedup_cpu_sobre_npu", "erro", "tentativas",
 ]
 
 # Status que encerram a variante (não precisa medir de novo).
-STATUS_FINAIS = {"ok", "nao_cabe_flash", "nao_cabe_ram", "op_nao_suportado", "sem_placa"}
+STATUS_FINAIS = {"ok", "nao_cabe_flash", "nao_cabe_ram", "op_nao_suportado", "sem_placa",
+                 "falha_conversao"}
+# "falha" (travou, invoke_failed, sem resposta) não é final: a variante é
+# medida de novo nas próximas execuções, até este número de tentativas. Assim
+# um modelo que sempre trava a NPU não volta para sempre.
+MAX_TENTATIVAS = 3
 
 
 # ---------------------------------------------------------------------------
@@ -587,17 +615,30 @@ def ler_csv(csv_path: Path) -> list[dict]:
         return list(csv.DictReader(f))
 
 
+def _tentativas(linha: dict) -> int:
+    # Linhas gravadas antes desta coluna existir contam como uma tentativa.
+    try:
+        return int(linha.get("tentativas") or 1)
+    except ValueError:
+        return 1
+
+
 def hashes_concluidos(csv_path: Path) -> set[str]:
     feitos = set()
     for linha in ler_csv(csv_path):
-        if linha.get("cpu_status") in STATUS_FINAIS and linha.get("npu_status") in STATUS_FINAIS:
+        finais = (linha.get("cpu_status") in STATUS_FINAIS
+                  and linha.get("npu_status") in STATUS_FINAIS)
+        if finais or _tentativas(linha) >= MAX_TENTATIVAS:
             feitos.add(linha["hash_id"])
     return feitos
 
 
 def gravar_linha(csv_path: Path, linha: dict) -> None:
     """Acrescenta a linha, removendo tentativas anteriores do mesmo hash."""
-    linhas = [l for l in ler_csv(csv_path) if l.get("hash_id") != linha["hash_id"]]
+    anteriores = ler_csv(csv_path)
+    previa = next((l for l in anteriores if l.get("hash_id") == linha["hash_id"]), None)
+    linha["tentativas"] = _tentativas(previa) + 1 if previa else 1
+    linhas = [l for l in anteriores if l.get("hash_id") != linha["hash_id"]]
     linhas.append(linha)
     csv_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = csv_path.with_suffix(".tmp")
@@ -659,19 +700,33 @@ def processar_variante(apelido, modo, iteracao, cfg, builder, config, hp_list, h
     linha["n_ops_originais"] = len(ops)
     detalhes["ops_originais"] = ops
 
-    # 3. Conversão para a NPU
+    # 3. Conversão para a NPU. Se o neutron_compiler falhar, só a NPU fica sem
+    # medição: o modelo original ainda é medido na CPU.
     npu_tflite = pasta / "npu.tflite"
-    conv = converter_npu(original, npu_tflite, pasta / "neutron.log")
-    linha.update(
-        npu_ops_convertidos=conv["ops_convertidos"], npu_ops_total=conv["ops_total"],
-        npu_razao_conversao=conv["razao"],
-        npu_ops_que_ficam_na_cpu=resumir_ops(conv["ops_que_ficam_na_cpu"]) or "(nenhum)",
-        npu_ciclos_estimados_conversor=conv["ciclos_estimados"],
-        npu_tflite_bytes=conv["tflite_bytes"],
-    )
-    detalhes["npu"] = conv
+    try:
+        conv = converter_npu(original, npu_tflite, pasta / "neutron.log")
+        erro_conversao = ""
+    except RuntimeError as e:
+        conv = None
+        erro_conversao = str(e)
+    if conv is not None:
+        linha.update(
+            npu_ops_convertidos=conv["ops_convertidos"], npu_ops_total=conv["ops_total"],
+            npu_razao_conversao=conv["razao"],
+            npu_ops_que_ficam_na_cpu=resumir_ops(conv["ops_que_ficam_na_cpu"]) or "(nenhum)",
+            npu_ciclos_estimados_conversor=conv["ciclos_estimados"],
+            npu_tflite_bytes=conv["tflite_bytes"],
+        )
+        detalhes["npu"] = conv
+    else:
+        detalhes["npu"] = {"erro": erro_conversao}
 
-    faltando = sorted((set(ops) | set(conv["ops_modelo_convertido"])) - FIRMWARE_OPS)
+    # Operadores sem kernel no firmware, por backend: um op que falta só no
+    # grafo convertido não impede a medição do original na CPU.
+    faltando = {
+        "cpu": sorted(set(ops) - FIRMWARE_OPS),
+        "npu": sorted(set(conv["ops_modelo_convertido"]) - FIRMWARE_OPS) if conv else [],
+    }
     saida_pc = saida_no_pc(original)
     detalhes["saida_pc_hex"] = saida_pc.hex()
 
@@ -681,6 +736,9 @@ def processar_variante(apelido, modo, iteracao, cfg, builder, config, hp_list, h
         if backend not in args.backends:
             resultados[backend] = {"status": "pulado"}
             continue
+        if backend == "npu" and conv is None:
+            resultados[backend] = {"status": "falha_conversao", "erro": f"npu: {erro_conversao}"}
+            continue
         previsao = prever_cabe(pico, arquivo.stat().st_size)
         if previsao in ("nao_cabe_flash", "nao_cabe_ram"):
             # Certeza de que não cabe: nem grava na placa.
@@ -688,12 +746,12 @@ def processar_variante(apelido, modo, iteracao, cfg, builder, config, hp_list, h
                                    "erro": f"{backend}: {previsao} (pico de ativações {pico} B, "
                                            f"modelo {arquivo.stat().st_size} B)"}
             continue
+        if faltando[backend]:
+            resultados[backend] = {"status": "op_nao_suportado",
+                                   "erro": f"{backend}: firmware não registra {faltando[backend]}"}
+            continue
         if args.sem_placa:
             resultados[backend] = {"status": "sem_placa"}
-            continue
-        if faltando:
-            resultados[backend] = {"status": "op_nao_suportado",
-                                   "erro": f"{backend}: firmware não registra {faltando}"}
             continue
         print(f"   [{backend.upper()}] compilando, gravando e medindo...")
         r = rodar_backend(arquivo, f"{apelido}_{hash_id}_{backend}", porta, pasta, backend,
@@ -772,11 +830,38 @@ def _variantes_exaustivas(toml_path: Path, max_variantes: int | None):
         yield iteracao, cfg, config, hp_list, generate_hp_hash(hp_list), variante
 
 
+def _variantes_sincronizadas(toml_path: Path, max_variantes: int | None):
+    """Os mesmos modelos que run_all_benchmarks.py mede nas outras placas.
+
+    Usa o sample_config da DSE (restrições de [hyperparameters.constraints] e
+    hash canônico) com seed = base_seed + iteration_index. Assim hash_id e
+    iteracao (= iteration_index) batem com artifacts/{target}/dse_*.csv e os
+    CSVs das placas podem ser cruzados por hash_id. Seeds que caem num modelo
+    já entregue (mesmo hash canônico) são pulados.
+    """
+    from python_scripts.dse.sampling import sample_config
+
+    cfg = load_dse_config(toml_path, target="nxp")
+    builder = get_builder_module(cfg["benchmark"])
+    vistos = set()
+    iteracao = 0
+    while max_variantes is None or iteracao < max_variantes:
+        amostra = sample_config(cfg, builder, cfg["base_seed"] + iteracao)
+        if amostra.hash_id not in vistos:
+            vistos.add(amostra.hash_id)
+            yield (iteracao, cfg, amostra.config, amostra.hp_list, amostra.hash_id,
+                   amostra.variant_name)
+        iteracao += 1
+
+
 def variantes(apelido: str, modo: str, max_variantes: int | None):
     """Gera (iteracao, cfg, config, hp_list, hash_id, variante) sem repetir hash."""
     toml_path = REPO_ROOT / MODELOS[apelido][modo]
     if modo == "dse_novo":
         yield from _variantes_exaustivas(toml_path, max_variantes)
+        return
+    if modo == "sincronizado":
+        yield from _variantes_sincronizadas(toml_path, max_variantes)
         return
     cfg = load_dse_config(toml_path)
     vistos = set()
@@ -805,11 +890,15 @@ def main() -> int:
                    help="executa diagnóstico completo do ambiente NXP (IDE, SDK, Neutron, permissões)")
     p.add_argument("--modelos", default=None,
                    help="kws, vww, ic, ad (separados por vírgula) ou all")
-    p.add_argument("--modo", choices=["referencia", "dse", "dse_novo"], default="referencia",
+    p.add_argument("--modo", choices=["referencia", "dse", "dse_novo", "sincronizado"],
+                   default="referencia",
                    help="referencia = só o modelo do MLPerf Tiny; dse = sorteio nos grids antigos; "
-                        "dse_novo = todas as combinações dos grids novos (configs/cpu_vs_npu)")
+                        "dse_novo = todas as combinações dos grids novos (configs/cpu_vs_npu); "
+                        "sincronizado = mesmos modelos e ordem (iteration_index) das outras "
+                        "placas (configs/*.toml + restrições)")
     p.add_argument("--max-variantes", type=int, default=None,
-                   help="limite de variantes por modelo no modo dse (padrão: até esgotar o grid)")
+                   help="limite de variantes por modelo (no modo sincronizado: iteration_index "
+                        "0..N-1; padrão: até esgotar o grid ou Ctrl+C)")
     p.add_argument("--backends", default="cpu,npu", help="cpu,npu (padrão), só cpu ou só npu")
     p.add_argument("--sem-placa", action="store_true",
                    help="não usa a placa: constrói, converte e prevê se cabe")
@@ -817,7 +906,17 @@ def main() -> int:
     p.add_argument("--porta", default=None, help="porta serial (padrão: BALAS_SERIAL_PORT do .balas.env)")
     p.add_argument("--timeout-ocioso", type=float, default=180.0,
                    help="segundos sem receber nada da placa até desistir (padrão 180)")
+    p.add_argument("--fatia-min", type=float, default=None,
+                   help="rodízio entre os modelos de --modelos: cada um roda por esta quantidade "
+                        "de minutos e passa a vez ao próximo, continuando de onde parou "
+                        "(padrão: sem rodízio, um modelo até o fim e depois o próximo)")
+    p.add_argument("--tempo-total-h", type=float, default=None,
+                   help="encerra depois de tantas horas (a variante em andamento termina antes)")
     args = p.parse_args()
+    for nome in ("fatia_min", "tempo_total_h"):
+        valor = getattr(args, nome)
+        if valor is not None and valor <= 0:
+            p.error(f"--{nome.replace('_', '-')} deve ser > 0")
 
     if args.check_env:
         try:
@@ -860,6 +959,10 @@ def main() -> int:
             n = len(combinacoes_validas(load_dse_config(toml_path)["grid"], ler_restricoes(toml_path)))
             print(f"    {a}: {n} combinações no grid ({toml_path.relative_to(REPO_ROOT)})")
     print(f"  backends: {', '.join(args.backends)}")
+    if args.fatia_min:
+        print(f"  rodízio:  {args.fatia_min:g} min por modelo, na ordem {' -> '.join(apelidos)}")
+    if args.tempo_total_h:
+        print(f"  limite:   {args.tempo_total_h:g} h no total")
     print(f"  placa:    {'NÃO (só PC)' if args.sem_placa else f'{porta} (probe {probe})'}")
     print(f"  saída:    {SAIDA_DIR.relative_to(REPO_ROOT)}/<modelo>_{args.modo}.csv")
     if not args.sem_placa and not args.sim:
@@ -875,48 +978,129 @@ def main() -> int:
     if not args.sem_placa:
         print(f"  firmware: {FIRMWARE_DIR.relative_to(REPO_ROOT)}")
 
+    filas = [FilaModelo(apelido, args) for apelido in apelidos]
     try:
-        for apelido in apelidos:
-            sufixo = "_sem_placa" if args.sem_placa else ""
-            csv_path = SAIDA_DIR / f"{apelido}_{args.modo}{sufixo}.csv"
-            feitos = hashes_concluidos(csv_path)
-            print(f"\n=== {apelido.upper()} ({args.modo}) -> {csv_path.relative_to(REPO_ROOT)} "
-                  f"| já concluídos: {len(feitos)}")
-            builder = None
-            for iteracao, cfg, config, hp_list, hash_id, variante in variantes(
-                apelido, args.modo, args.max_variantes
-            ):
-                if builder is None:
-                    builder = get_builder_module(cfg["benchmark"])
-                    for aviso in validate_grid(builder, cfg["grid"]):
-                        print(f"   aviso: {aviso}")
-                if hash_id in feitos:
+        # Mantidas abertas até o fim do processo (a trava some quando ele sai).
+        travas = [travar_csv(fila.csv_path) for fila in filas]  # noqa: F841
+    except RuntimeError as e:
+        print(e)
+        return 1
+
+    fatia_s = args.fatia_min * 60 if args.fatia_min else None
+    limite = time.monotonic() + args.tempo_total_h * 3600 if args.tempo_total_h else None
+
+    def tempo_esgotado() -> bool:
+        return limite is not None and time.monotonic() >= limite
+
+    try:
+        rodada = 0
+        while any(not f.esgotado for f in filas) and not tempo_esgotado():
+            rodada += 1
+            for fila in filas:
+                if fila.esgotado or tempo_esgotado():
                     continue
-                inicio = time.monotonic()
-                print(f"\n[{time.strftime('%H:%M:%S')}] {apelido} #{iteracao} {hash_id} {variante}")
-                try:
-                    linha = processar_variante(apelido, args.modo, iteracao, cfg, builder, config,
-                                               hp_list, hash_id, variante, args, porta)
-                except KeyboardInterrupt:
-                    raise
-                except Exception as e:  # noqa: BLE001
-                    print(f"   ERRO: {e}")
-                    linha = {c: "" for c in CSV_CAMPOS}
-                    linha.update(data_hora=time.strftime("%Y-%m-%d %H:%M:%S"), modelo=apelido,
-                                 modo=args.modo, iteracao=iteracao, hash_id=hash_id,
-                                 variante=variante, hiperparametros=json.dumps(config, sort_keys=True),
-                                 cpu_status="falha", npu_status="falha", erro=str(e))
-                gravar_linha(csv_path, linha)
-                resumo = f"   -> CPU {linha['cpu_status']} | NPU {linha['npu_status']}"
-                if linha.get("speedup_cpu_sobre_npu"):
-                    resumo += f" | NPU {linha['speedup_cpu_sobre_npu']}x mais rápida"
-                print(f"{resumo} | {time.monotonic() - inicio:.0f} s | NPU: "
-                      f"{linha['npu_razao_conversao']} ops convertidos, na CPU: "
-                      f"{linha['npu_ops_que_ficam_na_cpu']}")
+                fim_fatia = time.monotonic() + fatia_s if fatia_s else None
+                antes = fila.medidos
+                cabecalho = f"\n=== {fila.apelido.upper()} ({args.modo}) -> " \
+                            f"{fila.csv_path.relative_to(REPO_ROOT)} | já concluídos: {len(fila.feitos)}"
+                if fatia_s:
+                    cabecalho += f" | rodada {rodada}, fatia de {args.fatia_min:g} min"
+                print(cabecalho)
+                # A variante em andamento termina mesmo que a fatia (ou o limite
+                # total) acabe no meio dela; a troca acontece entre variantes.
+                while not tempo_esgotado() and (fim_fatia is None or time.monotonic() < fim_fatia):
+                    if not fila.proxima(args, porta):
+                        print(f"--- {fila.apelido}: grid esgotado")
+                        break
+                if fatia_s:
+                    print(f"--- {fila.apelido}: {fila.medidos - antes} variante(s) nesta fatia, "
+                          f"{fila.medidos} no total desta execução")
+        if tempo_esgotado():
+            print(f"\nLimite de {args.tempo_total_h:g} h atingido. Rode de novo para continuar.")
     except KeyboardInterrupt:
         print("\nInterrompido. O que já foi medido está no CSV; rode de novo para continuar.")
         return 130
     return 0
+
+
+def travar_csv(csv_path: Path):
+    """Impede dois processos (duas placas) de gravarem o mesmo CSV.
+
+    Cada placa deve rodar modelos diferentes: o CSV é reescrito inteiro a cada
+    variante, e duas execuções no mesmo arquivo perderiam linhas.
+    """
+    import fcntl
+
+    csv_path.parent.mkdir(parents=True, exist_ok=True)
+    trava = csv_path.with_suffix(".lock").open("w")
+    try:
+        fcntl.flock(trava, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        trava.close()
+        raise RuntimeError(
+            f"{csv_path.relative_to(REPO_ROOT)} já está em uso por outra execução "
+            "(outra placa rodando o mesmo modelo). Use modelos diferentes em cada placa."
+        ) from None
+    return trava
+
+
+class FilaModelo:
+    """Estado de um modelo no rodízio: CSV, hashes concluídos e onde o grid parou.
+
+    O gerador de variantes é mantido entre as fatias, então cada fatia continua
+    do iteration_index em que a anterior parou.
+    """
+
+    def __init__(self, apelido: str, args):
+        sufixo = "_sem_placa" if args.sem_placa else ""
+        self.apelido = apelido
+        self.modo = args.modo
+        self.csv_path = SAIDA_DIR / f"{apelido}_{args.modo}{sufixo}.csv"
+        self.feitos = hashes_concluidos(self.csv_path)
+        self.gerador = variantes(apelido, args.modo, args.max_variantes)
+        self.builder = None
+        self.medidos = 0
+        self.esgotado = False
+
+    def proxima(self, args, porta) -> bool:
+        """Mede a próxima variante ainda não concluída. False quando o grid acaba."""
+        for iteracao, cfg, config, hp_list, hash_id, variante in self.gerador:
+            if self.builder is None:
+                self.builder = get_builder_module(cfg["benchmark"])
+                for aviso in validate_grid(self.builder, cfg["grid"]):
+                    print(f"   aviso: {aviso}")
+            if hash_id in self.feitos:
+                continue
+            self._medir(iteracao, cfg, config, hp_list, hash_id, variante, args, porta)
+            self.feitos.add(hash_id)
+            self.medidos += 1
+            return True
+        self.esgotado = True
+        return False
+
+    def _medir(self, iteracao, cfg, config, hp_list, hash_id, variante, args, porta) -> None:
+        apelido = self.apelido
+        inicio = time.monotonic()
+        print(f"\n[{time.strftime('%H:%M:%S')}] {apelido} #{iteracao} {hash_id} {variante}")
+        try:
+            linha = processar_variante(apelido, self.modo, iteracao, cfg, self.builder, config,
+                                       hp_list, hash_id, variante, args, porta)
+        except KeyboardInterrupt:
+            raise
+        except Exception as e:  # noqa: BLE001
+            print(f"   ERRO: {e}")
+            linha = {c: "" for c in CSV_CAMPOS}
+            linha.update(data_hora=time.strftime("%Y-%m-%d %H:%M:%S"), modelo=apelido,
+                         modo=self.modo, iteracao=iteracao, hash_id=hash_id,
+                         variante=variante, hiperparametros=json.dumps(config, sort_keys=True),
+                         cpu_status="falha", npu_status="falha", erro=str(e))
+        gravar_linha(self.csv_path, linha)
+        resumo = f"   -> CPU {linha['cpu_status']} | NPU {linha['npu_status']}"
+        if linha.get("speedup_cpu_sobre_npu"):
+            resumo += f" | NPU {linha['speedup_cpu_sobre_npu']}x mais rápida"
+        print(f"{resumo} | {time.monotonic() - inicio:.0f} s | NPU: "
+              f"{linha['npu_razao_conversao']} ops convertidos, na CPU: "
+              f"{linha['npu_ops_que_ficam_na_cpu']}")
 
 
 def _carregar_env() -> None:
