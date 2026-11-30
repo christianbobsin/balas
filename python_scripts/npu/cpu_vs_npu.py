@@ -397,6 +397,18 @@ def compilar_firmware() -> tuple[str, str]:
     return "erro_compilacao", _ultimas_linhas(log)
 
 
+_CONTROLE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def _sem_controle(texto: str) -> str:
+    """Remove caracteres de controle (ruído da UART em resets, como NUL).
+
+    O csv do Python 3.10 não grava NUL ("need to escape, but no escapechar
+    set"); em 28/11/2026 um NUL no log serial derrubou uma execução de 84 h.
+    """
+    return _CONTROLE.sub("", texto)
+
+
 def _ultimas_linhas(texto: str, n: int = 6) -> str:
     linhas = [l for l in texto.strip().splitlines() if l.strip()]
     return " | ".join(linhas[-n:])
@@ -527,8 +539,10 @@ def gravar_e_medir(porta: str, log_path: Path, timeout_ocioso_s: float) -> dict:
             if pedaco:
                 ultimo_dado = agora
                 buffer += pedaco
-            elif len(linhas_log) <= 1 and reenvios < 3 and agora - ultimo_dado > 5:
-                # Nada além do boot: talvez a placa não estivesse esperando ainda.
+            elif (reenvios < 3 and agora - ultimo_dado > 5
+                  and all(l.startswith("BALAS_BOOT") for l in linhas_log)):
+                # Nada além do(s) boot(s): talvez a placa não estivesse esperando
+                # ainda (ex.: reiniciou de novo depois de uma gravação instável).
                 ser.write(b"r")
                 ser.flush()
                 reenvios += 1
@@ -538,7 +552,7 @@ def gravar_e_medir(porta: str, log_path: Path, timeout_ocioso_s: float) -> dict:
                 break
             while b"\n" in buffer:
                 linha_b, buffer = buffer.split(b"\n", 1)
-                linha = linha_b.decode("utf-8", errors="replace").strip()
+                linha = _sem_controle(linha_b.decode("utf-8", errors="replace")).strip()
                 if not linha:
                     continue
                 linhas_log.append(linha)
@@ -643,7 +657,7 @@ def gravar_linha(csv_path: Path, linha: dict) -> None:
     previa = next((l for l in anteriores if l.get("hash_id") == linha["hash_id"]), None)
     linha["tentativas"] = _tentativas(previa) + 1 if previa else 1
     linhas = [l for l in anteriores if l.get("hash_id") != linha["hash_id"]]
-    linhas.append(linha)
+    linhas.append({k: _sem_controle(v) if isinstance(v, str) else v for k, v in linha.items()})
     csv_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = csv_path.with_suffix(".tmp")
     with tmp.open("w", newline="", encoding="utf-8") as f:
@@ -1098,7 +1112,11 @@ class FilaModelo:
                          modo=self.modo, iteracao=iteracao, hash_id=hash_id,
                          variante=variante, hiperparametros=json.dumps(config, sort_keys=True),
                          cpu_status="falha", npu_status="falha", erro=str(e))
-        gravar_linha(self.csv_path, linha)
+        try:
+            gravar_linha(self.csv_path, linha)
+        except Exception as e:  # noqa: BLE001
+            # Sem registro no CSV a variante é medida de novo na próxima retomada.
+            print(f"   ERRO ao gravar {self.csv_path.name}: {e!r} (variante não registrada)")
         resumo = f"   -> CPU {linha['cpu_status']} | NPU {linha['npu_status']}"
         if linha.get("speedup_cpu_sobre_npu"):
             resumo += f" | NPU {linha['speedup_cpu_sobre_npu']}x mais rápida"
