@@ -41,3 +41,12 @@ cpp-project/npu-tflite-test/Debug/
 cpp-project/npu-tflite-test/Release/
 cpp-project/npu-tflite-test/.settings/
 cpp-project/npu-placas/
+
+# Ferramentas locais e caches de analise; os grafos e relatórios sao versionados.
+.serena/
+**/graphify-out/cache/
+**/graphify-out/.graphify_python
+**/graphify-out/.graphify_root
+**/graphify-out/.graphify_incremental.json
+**/graphify-out/.vocab.txt
+external/eiq-neutron/neutron-compiler
