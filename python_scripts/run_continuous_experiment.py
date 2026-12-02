@@ -16,7 +16,7 @@ from python_scripts.mac_calculator.mac_calculator import count_macs
 from python_scripts.profiler.profiler import send_array_and_get_int
 
 # Imports do pacote modular DSE
-from python_scripts.dse.boards import float_fallback
+from python_scripts.dse.boards import BOARDS, fit_failure_reason, float_fallback
 from python_scripts.dse.builders import get_builder_module, validate_grid
 from python_scripts.dse.checkpoint import CheckpointManager
 from python_scripts.dse.config_loader import DRY_RUN_TARGET, load_dse_config
@@ -28,6 +28,19 @@ from python_scripts.dse.tflite_inspect import inspect_tflite
 # com cada um (ver is_critical_error / is_runtime_failure).
 BUILD_FAILURE = "build_failure"      # builder/conversão/estimativa: determinístico
 SERIAL_FAILURE = "serial_failure"    # placa não respondeu ou respondeu inválido
+DOES_NOT_FIT = "does_not_fit"        # arena + entrada/flash estimadas não cabem na placa: determinístico
+
+
+def resolve_fit_target(target_arg: str | None, dry_run: bool, hardware_target: str) -> str | None:
+    """Placa contra a qual checar se o modelo cabe (None = não checar).
+
+    Na placa: o próprio target. No dry-run: só se --target ou BALAS_TARGET
+    apontarem uma placa conhecida; sem isso o dry-run não bloqueia nada.
+    """
+    if not dry_run:
+        return hardware_target if hardware_target in BOARDS else None
+    target = target_arg or os.environ.get("BALAS_TARGET")
+    return target if target in BOARDS else None
 
 
 def make_profiling_samples(n_elements: int, count: int, seed: int) -> list[np.ndarray]:
@@ -131,6 +144,9 @@ def main():
     for grid_warning in validate_grid(builder_module, dse_cfg["grid"]):
         print(f"⚠️  {grid_warning}")
 
+    # 5.2 Placa usada no filtro does_not_fit (antes de compilar/gravar)
+    fit_target = resolve_fit_target(args.target, args.dry_run, hardware.target)
+
     # 6. Prepara o gerenciador de checkpoint e banco de dados CSV/JSON
     checkpoint = CheckpointManager(dse_cfg["output_csv"], dse_cfg["output_map"])
 
@@ -144,6 +160,7 @@ def main():
     print(f"📐 Formato de Entrada (Input Shape) do TOML: {dse_cfg['input_shape']}")
     if dse_cfg["constraints"]:
         print(f"📏 Restrições: {dse_cfg['constraints']}")
+    print(f"📦 Filtro de memória (does_not_fit): {fit_target or 'desligado'}")
     print(f"📦 Modelos já processados no histórico: {len(checkpoint.completed_hashes)}")
     print(f"📄 Salvando resultados em: {dse_cfg['output_csv']}")
     print(f"🔑 Salvando mapeamento de hashes em: {dse_cfg['output_map']}\n")
@@ -207,6 +224,13 @@ def main():
                     macs = count_macs(str(tflite_path))
                 except Exception as exc:
                     raise RuntimeError(f"{BUILD_FAILURE}: {exc}") from exc
+
+                # PASSO B.1: Não compila/grava/roda modelos que não cabem na placa
+                # (arena maior que a RAM livre ou .tflite maior que a flash livre).
+                if fit_target:
+                    reason = fit_failure_reason(BOARDS[fit_target], info["tflite_bytes"], estimated_arena)
+                    if reason:
+                        raise RuntimeError(f"{DOES_NOT_FIT}: {reason}")
 
                 samples = make_profiling_samples(
                     info["input_elements"], dse_cfg["profiling_samples"], seed
