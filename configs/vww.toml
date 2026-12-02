@@ -5,15 +5,14 @@
 #   grid bruto ........ 7.200.000 combinações
 #   distintos ......... 4.200.000 modelos
 #   na faixa .......... ~3,68 milhões (params entre 0,3x e 3x a referência)
-#   mistura estimada .. firmware atual: cabe nas 3 placas 0% | em algumas ~53% | em nenhuma ~47%
-#                       com heap da NXP aumentado (--no-heap-limit):
-#                       cabe nas 3 placas ~14% | em algumas ~79% | em nenhuma ~7%
+#   mistura estimada .. cabe nas 3 placas ~67% | em algumas ~33% | em nenhuma 0%
+#                       (nxp 100%, stm32 ~67%, nordic ~96%; space_report, 2026-12-02)
 #
 # Limites que vêm do firmware, não do chip (registrar nos resultados):
-# * NXP: o buffer float de entrada sai de um heap fixo de 32 KB (.cproject,
-#   Heap 0x8000); a menor VWW (64x64x3 x 4 B = 48 KB) já não cabe.
-# * STM32: o linker usa só 128 KB de DTCM e a entrada fica em float32
-#   (96x96x3 x 4 B = 110,6 KB só de buffer).
+# * A entrada é quantizada em blocos direto no tensor int8 (serial_read_quantized).
+#   Até 2026-12 ela ficava inteira em float32 no heap (4 B por elemento) e
+#   nenhuma VWW cabia na NXP (heap fixo de 32 KB) nem ~metade na STM32.
+# * STM32: o linker usa só 128 KB de DTCM.
 #
 # Referência (defaults = MLPerf Tiny v1.0/v1.1): 210.850 params, 7.489.664 MACs,
 # pico de ativação 55.296 B, mas o GreedyMemoryPlanner do TFLM usa 73.728 B
