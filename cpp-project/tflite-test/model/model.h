@@ -4,7 +4,6 @@
 #include "tensorflow/lite/micro/micro_interpreter.h"
 #include "tensorflow/lite/micro/micro_mutable_op_resolver.h"
 #include "tensorflow/lite/schema/schema_generated.h"
-#include "input.h"
 #include "output.h"
 
 #define TENSOR_ARENA_SIZE 123230
@@ -17,7 +16,13 @@ class MyModel {
         tflite::MicroInterpreter interpreter;
     public:
         MyModel();
-        void run_inference(ModelInput& input, ModelOutput& output);
+        // Inferência em três etapas, para cronometrar só invoke(): a
+        // quantização da entrada e da saída não faz parte da inferência
+        // (o MLPerf Tiny também mede só a execução do modelo).
+        // read_input() lê a entrada float32 da serial e quantiza direto no tensor.
+        void read_input();
+        void invoke();
+        void get_output(ModelOutput& output);
         void print_outputs(ModelOutput& output);
         int get_input_size();
         int get_output_size();

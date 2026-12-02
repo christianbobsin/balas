@@ -1,6 +1,5 @@
 #pragma once
 
-#include "input.h"
 #include "output.h"
 
 #if defined(BALAS_STM32_USE_STEDGEAI)
@@ -15,7 +14,12 @@ private:
 
 public:
     MyModel();
-    void run_inference(ModelInput &input, ModelOutput &output);
+    // Inferência em três etapas para cronometrar só invoke(), como na tese e no
+    // MLPerf Tiny: a quantização da entrada e da saída fica fora da medida.
+    // read_input() lê a entrada float32 da serial e quantiza direto no tensor.
+    void read_input();
+    void invoke();
+    void get_output(ModelOutput &output);
     void print_outputs(ModelOutput &output);
     int get_input_size();
     int get_output_size();
@@ -40,7 +44,12 @@ private:
 
 public:
     MyModel();
-    void run_inference(ModelInput &input, ModelOutput &output);
+    // Inferência em três etapas para cronometrar só invoke(), como na tese e no
+    // MLPerf Tiny: a quantização da entrada e da saída fica fora da medida.
+    // read_input() lê a entrada float32 da serial e quantiza direto no tensor.
+    void read_input();
+    void invoke();
+    void get_output(ModelOutput &output);
     void print_outputs(ModelOutput &output);
     int get_input_size();
     int get_output_size();

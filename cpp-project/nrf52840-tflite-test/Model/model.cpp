@@ -34,45 +34,41 @@ MyModel::MyModel()
     ready = interpreter.AllocateTensors() == kTfLiteOk;
 }
 
-bool MyModel::run_inference(ModelInput &input, ModelOutput &output)
+bool MyModel::read_input()
 {
     if (!ready) {
         return false;
     }
     TfLiteTensor *input_tensor = interpreter.input_tensor(0);
-    TfLiteTensor *output_tensor = interpreter.output_tensor(0);
-    if (input_tensor == nullptr || output_tensor == nullptr) {
+    if (input_tensor == nullptr) {
         return false;
     }
-
-    const int input_count = input.size / static_cast<int>(sizeof(float));
-    float32_to_int8(
-        input.data,
+    // Tensor int8: bytes == elementos; o host manda um float32 por elemento.
+    serial_read_quantized(
         input_tensor->data.int8,
-        input_count,
+        static_cast<int>(input_tensor->bytes),
         input_tensor->params.scale,
         input_tensor->params.zero_point);
+    return true;
+}
 
-    if (interpreter.Invoke() != kTfLiteOk) {
-        return false;
+bool MyModel::invoke()
+{
+    return ready && interpreter.Invoke() == kTfLiteOk;
+}
+
+void MyModel::get_output(ModelOutput &output)
+{
+    TfLiteTensor *output_tensor = ready ? interpreter.output_tensor(0) : nullptr;
+    if (output_tensor == nullptr) {
+        return;
     }
-
     int8_to_float32(
         output_tensor->data.int8,
         output.data,
         output.size,
         output_tensor->params.scale,
         output_tensor->params.zero_point);
-    return true;
-}
-
-int MyModel::get_input_size()
-{
-    if (!ready) {
-        return 0;
-    }
-    TfLiteTensor *tensor = interpreter.input_tensor(0);
-    return tensor == nullptr ? 0 : tensor->bytes * static_cast<int>(sizeof(float));
 }
 
 int MyModel::get_output_size()
