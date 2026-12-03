@@ -8,6 +8,6 @@ public:
     int size;
     ModelInput(int size) {
         this->data = new float[size];
-        this->size = sizeof(data);
+        this->size = size;
     }
 };
