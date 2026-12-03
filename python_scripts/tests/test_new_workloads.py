@@ -238,16 +238,23 @@ class TestNewWorkloads(unittest.TestCase):
                     self.assertEqual(first, second, "dois builds geraram .tflite diferentes")
 
     # -----------------------------------------------------------------------
-    # 6. od01 não cabe em nenhuma placa (limitação conhecida da fase 1)
+    # 6. od01: cabe (pela estimativa) na NXP e na Nordic, não na STM32
     # -----------------------------------------------------------------------
-    def test_10_od01_does_not_fit(self):
+    # Antes da leitura da entrada em blocos (firmware do Melchior, 02/12), o
+    # buffer float32 da entrada (88x88x3x4 = 93 KB) contava na RAM e o od01 não
+    # cabia em nenhuma placa. Sem ele, só a arena (~171 KB) conta: passa na NXP
+    # e na Nordic e estoura os 118 KB livres da STM32. É estimativa; a placa
+    # ainda precisa confirmar.
+    OD01_FITS = {"nxp": True, "stm32": False, "nordic": True}
+
+    def test_10_od01_board_fit(self):
         tflite = self._built("od01")
         info = inspect_tflite(tflite)
         arena = estimate_tensor_arena_size(str(tflite))
         for target, board in boards.BOARDS.items():
             with self.subTest(board=target):
-                result = boards.fits(board, info["tflite_bytes"], arena, info["input_elements"])
-                self.assertFalse(result["fits"], f"od01 deveria não caber em {target}: {result}")
+                result = boards.fits(board, info["tflite_bytes"], arena)
+                self.assertEqual(result["fits"], self.OD01_FITS[target], f"od01 em {target}: {result}")
 
 
 if __name__ == "__main__":

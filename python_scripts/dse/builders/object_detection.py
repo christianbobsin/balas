@@ -29,9 +29,10 @@ from python_scripts.dse.builders._graph import quantize_to_tflite
 #   - NMS (supressão de caixas sobrepostas) não faz parte do modelo.
 #   - Pesos aleatórios determinísticos (sem treino); serve para medir custo, não acurácia.
 #
-# Limitação conhecida (fase 1): não cabe em nenhuma das três placas com as
-# configurações atuais (heap de 32 KB da NXP, 128 KB de DTCM da STM32, RAM da
-# Nordic). Versões menores ficam para a fase 2.
+# Memória: a arena estimada é de ~171 KB. Pela estimativa do balas cabe na NXP
+# e na Nordic, mas não na STM32 (118 KB livres). Até o firmware ler a entrada
+# em blocos (02/12), o buffer float32 da entrada (93 KB) também contava e o
+# modelo não cabia em nenhuma placa. Versões menores ficam para a fase 2.
 #
 # Fase 1: modelo único (referência). A chave 'variant' existe só para o TOML ter
 # um grid válido e o nome do arquivo .tflite ser legível.
