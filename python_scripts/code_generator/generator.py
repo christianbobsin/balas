@@ -92,10 +92,6 @@ def generate_tensor_arena_code(tensor_arena_size, model_dir=NXP_MODEL_DIR):
     find_and_replace(str(model_h), "GEN_TENSOR_ARENA_SIZE", str(tensor_arena_size))
     replace_define(model_h, "TENSOR_ARENA_SIZE", str(tensor_arena_size))
 
-def generate_io_code(inputs, outputs):
-    find_and_replace("cpp-project/tflite-test/model/input.h", "GEN_INPUT_SIZE", str(inputs))
-    find_and_replace("cpp-project/tflite-test/model/output.h", "GEN_OUTPUT_SIZE", str(outputs))
-
 def generate_model_binary(model_file, model_dir=NXP_MODEL_DIR):
     model_data_path = Path(model_dir) / "model_data.h"
     try:

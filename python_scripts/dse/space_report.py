@@ -18,7 +18,6 @@ Uso:
 from __future__ import annotations
 
 import argparse
-import dataclasses
 import itertools
 import json
 import math
@@ -121,7 +120,7 @@ def analyze(toml_path, samples=20000, exact=None, seed=0, boards=None) -> dict:
         macs.append(cost["macs"])
         peaks.append(cost["peak_activation_bytes"])
         flash = estimate_tflite_bytes(cost)
-        ok = {t: fits(b, flash, cost["arena_estimate"], cost["input_elements"])["fits"]
+        ok = {t: fits(b, flash, cost["arena_estimate"])["fits"]
               for t, b in boards.items()}
         for t, v in ok.items():
             per_board[t] += v
@@ -186,14 +185,9 @@ def main():
     parser.add_argument("--exact", action="store_true", help="Força enumeração completa.")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--json", help="Grava o resultado em JSON neste caminho.")
-    parser.add_argument("--no-heap-limit", action="store_true",
-                        help="Ignora o heap fixo da NXP (simula o .cproject com heap maior).")
     args = parser.parse_args()
 
     boards = BOARDS
-    if args.no_heap_limit:
-        boards = {t: dataclasses.replace(b, input_heap_bytes=None) for t, b in BOARDS.items()}
-        print("(sem limite de heap: simula firmware NXP com heap >= buffer de entrada)")
 
     results = []
     for toml in args.config_toml:
