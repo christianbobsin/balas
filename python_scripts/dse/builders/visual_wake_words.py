@@ -37,6 +37,11 @@ from python_scripts.dse.builders._graph import (
 #     usa 2 * width_stem, como no MobileNetV1.
 # input_size (opcional) troca a resolução de entrada (quadrada), mantendo os canais
 # de model_specs.input_shape.
+#
+# O grid controla a largura geral (alpha / largura base), a profundidade dos blocos centrais
+# (middle_blocks, onde o padrão é 5 para totalizar 13 blocos) e o kernel depthwise.
+# O kernel depthwise é limitado ao tamanho do mapa de entrada de cada bloco: com
+# kernel_size=5, o último bloco (mapa 3x3) usa 3x3. Ver _capped_kernel().
 GRID_KEYS = (
     "alpha",
     "middle_blocks",
@@ -171,7 +176,7 @@ def architecture(config: dict, input_shape=None, num_classes=None) -> GraphSpec:
     def depthwise_block(t, filters, stride):
         nonlocal block_id
         block_id += 1
-        t = g.dwconv(f"block_{block_id}_dw", t, kernel, stride)
+        t = g.dwconv(f"block_{block_id}_dw", t, _capped_kernel(kernel, g.shape(t)), stride)
         t = g.bn(f"block_{block_id}_dw_bn", t)
         t = g.act(f"block_{block_id}_dw_relu", t, act)
         t = g.conv(f"block_{block_id}_pw", t, filters, 1, 1)
@@ -210,6 +215,20 @@ def build_keras_model(config: dict, input_shape=None, num_classes=None):
 
     tf.keras.backend.clear_session()
     return build_keras(architecture(config, input_shape, num_classes), "mobilenet_v1_variant")
+
+
+def _capped_kernel(kernel_size: int, spatial_shape) -> int:
+    """Limita o kernel depthwise ao tamanho do mapa de entrada.
+
+    Com padding 'same', um kernel 3x3 sobre um mapa 3x3 já faz cada saída ver o
+    mapa inteiro; um 5x5 ali só acrescenta pesos que multiplicam o padding de
+    zeros. Além disso, o neutron_compiler 3.2.2 gera código inválido para
+    DEPTHWISE_CONV_2D 5x5 sobre mapa 3x3 (último bloco do VWW): a NPU falha
+    (invoke_failed) ou trava, conforme o número de canais. Ver
+    artifacts/cpu_vs_npu/vww_dse_novo.csv (antes da correção).
+    """
+    altura, largura = (int(d) for d in spatial_shape[:2])
+    return min(kernel_size, altura, largura)
 
 
 def build_and_quantize_model(

@@ -142,7 +142,10 @@ int main(void)
                 PRINTF("BALAS_ERROR invoke_failed\r\nBALAS_DONE\r\n");
                 for (;;) {}
             }
-            if (us < 20000000u)
+            /* Comparação com sinal: se o SysTick ainda errar e der um tempo
+             * negativo, como unsigned ele pareceria enorme e o valor errado
+             * seria gravado no lugar dos ciclos. */
+            if ((int32_t)us < 20000000)
             {
                 us = (uint32_t)(cycles / coreMhz + 0.5f);
             }
