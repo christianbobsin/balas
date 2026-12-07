@@ -244,7 +244,9 @@ Na NPU ficam só `PAD` e `SOFTMAX` na CPU, como nos outros modelos.
 
 Primeiras 60 iterações do `sincronizado`:
 
-- 51 com CPU e NPU `ok`; 9 com NPU `op_nao_suportado` (seção 9).
+- 51 com CPU e NPU `ok`; 9 com NPU `op_nao_suportado` por causa do `SLICE`
+  (seção 9, já corrigido; essas 9 iterações foram retiradas do CSV para serem
+  medidas de novo).
 - Speedup de 0,91x a 20,6x (mediana 1,68x); em 12 variantes a NPU foi mais
   lenta que a CPU.
 - O padrão é o mesmo dos outros modelos: ativação fundida (relu, relu6) dá
@@ -258,18 +260,54 @@ Primeiras 60 iterações do `sincronizado`:
 
 ---
 
-## 9. Pendências
+## 9. Pendências e Problemas Resolvidos
 
-- **`SLICE` no modelo convertido.** Em 9 das 60 primeiras variantes, o
-  neutron_compiler insere um `SLICE`, que o firmware não registra, e a NPU
-  fica `op_nao_suportado`. Todas têm `channel_growth = 1.5`, que gera canais
-  irregulares (por exemplo 4 -> 6 -> 9 -> 13); o compilador preenche os
-  canais até um múltiplo e recorta de volta no fim. A `libtflm.a` do SDK não
-  tem o kernel `SLICE` (`Register_SLICE` não existe na biblioteca), então
-  não basta registrá-lo no resolver. Caminhos possíveis: trocar o `SLICE` por
-  `STRIDED_SLICE` (que o firmware tem) no `.tflite` convertido, achar uma
-  opção do compilador que evite o recorte, ou compilar o kernel no firmware.
-  Enquanto isso, essas variantes ficam sem medida de NPU.
+### SLICE no modelo convertido (resolvido)
+
+Em 9 das 60 primeiras variantes, a NPU ficou `op_nao_suportado`: o
+neutron_compiler inseriu um `SLICE`, que o firmware não registra. Exemplo
+(`987c64c83d7285e9`, separável, canais 16 -> 24 -> 36 -> 54):
+
+```
+PAD            [1,64,1,9]  -> [1,64,1,12]
+NeutronGraph   [1,64,1,12] -> [1,56]        convs + AvgPool
+SLICE          [1,56]      -> [1,54]        begin=[0,0] size=[1,54]
+NeutronGraph   [1,54]      -> [1,6]         Dense oculta + classificador
+SOFTMAX
+```
+
+- A Neutron trabalha com canais em múltiplos de 8: preenche 54 até 56. Quando
+  o grafo é partido em duas `NeutronGraph` num tensor desalinhado, o
+  compilador recorta de volta com um `SLICE`.
+- Só acontece no HAR (nenhum `SLICE` em mais de 16 mil variantes de IC, KWS,
+  VWW e AD, cujos grids usam larguras múltiplas de 8), e só com
+  `channel_growth = 1.5` (9 de 22 variantes), que gera canais irregulares.
+- A `libtflm.a` do SDK não tem o kernel `SLICE` (só `STRIDED_SLICE`), então
+  não bastava registrá-lo. Nenhuma opção do compilador evita o recorte
+  (`--exclude-graph-passes ConvertStridedSliceToSlice` foi testado).
+
+**Correção** (`trocar_slice_por_strided_slice` em `cpu_vs_npu.py`, chamada
+pelo `converter_npu`): depois da conversão, cada `SLICE` é trocado por um
+`STRIDED_SLICE` equivalente (`end = begin + size`, stride 1), que o firmware
+já registra. O custo na CPU é copiar algumas dezenas de bytes.
+
+- O empacotador Python do schema TFLite ignora o `force_align: 16` dos
+  buffers. A reescrita reempacota mantendo os dados alinhados a 16 bytes,
+  como o conversor grava (os pesos e o microcódigo das `NeutronGraph` podem
+  depender disso). Conferido no modelo acima: nenhum buffer desalinhado,
+  conteúdo dos buffers e opções das `NeutronGraph` preservados.
+- Num modelo de teste com `tf.slice`, a saída é idêntica antes e depois da
+  troca; o firmware compila com o modelo do HAR reescrito.
+- Modelos sem `SLICE` não são reescritos. O campo `slices_reescritos` em
+  `detalhes.json` (pasta de cada variante) diz quantos foram trocados; no CSV,
+  a troca aparece como `STRIDED_SLICE` em `npu_ops_que_ficam_na_cpu`.
+
+As 9 iterações afetadas foram retiradas do `har_sincronizado.csv` (cópia em
+`har_sincronizado.csv.antes_strided_slice`) e são medidas de novo na próxima
+execução.
+
+### Pendências
+
 - **Medição ponta a ponta.** A proposta da suíte estendida pede, para séries
   temporais, latência só da inferência e ponta a ponta (com o
   pré-processamento). O har01 usa sinal

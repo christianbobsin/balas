@@ -327,6 +327,117 @@ def comparar_saidas(placa_hex: str | None, pc: bytes) -> str:
 # Conversão para a NPU
 # ---------------------------------------------------------------------------
 
+def _empacotar_alinhado(model) -> bytes:
+    """Empacota um ModelT mantendo os dados dos buffers alinhados a 16 bytes.
+
+    O schema do TFLite pede ``force_align: 16`` em Buffer.data, mas o código
+    Python gerado ignora isso (alinha a 1 byte). O conversor da Neutron grava
+    os buffers alinhados, e os pesos/microcódigo da NeutronGraph podem depender
+    disso; sem este cuidado, reempacotar desalinharia o modelo.
+    """
+    import flatbuffers
+    import numpy as np
+    from tensorflow.lite.python import schema_py_generated as schema
+
+    pack_original = schema.BufferT.Pack
+
+    def pack_alinhado(self, builder):
+        data = None
+        if self.data is not None:
+            dados = np.asarray(self.data, dtype=np.uint8).tobytes()
+            builder.StartVector(1, len(dados), 16)
+            builder.head = builder.head - len(dados)
+            builder.Bytes[builder.head:builder.head + len(dados)] = dados
+            data = builder.EndVector(len(dados))
+        schema.BufferStart(builder)
+        if data is not None:
+            schema.BufferAddData(builder, data)
+        schema.BufferAddOffset(builder, self.offset)
+        schema.BufferAddSize(builder, self.size)
+        return schema.BufferEnd(builder)
+
+    schema.BufferT.Pack = pack_alinhado
+    try:
+        builder = flatbuffers.Builder(1024)
+        builder.Finish(model.Pack(builder), file_identifier=b"TFL3")
+        return bytes(builder.Output())
+    finally:
+        schema.BufferT.Pack = pack_original
+
+
+def trocar_slice_por_strided_slice(tflite_path: Path) -> int:
+    """Troca cada SLICE do modelo por um STRIDED_SLICE equivalente (stride 1).
+
+    O neutron_compiler preenche os canais até múltiplos de 8 e, quando parte o
+    grafo num tensor desalinhado (ex.: 54 canais -> 56 entre duas NeutronGraph),
+    insere um SLICE para recortar de volta. A libtflm.a do SDK não tem kernel
+    SLICE, só STRIDED_SLICE (registrado no firmware). Os dois fazem o mesmo
+    recorte: end = begin + size (size -1 = até o fim). Devolve quantos trocou;
+    sem SLICE o arquivo não é reescrito.
+    """
+    import numpy as np
+    from tensorflow.lite.python import schema_py_generated as schema
+
+    model = schema.ModelT.InitFromPackedBuf(tflite_path.read_bytes(), 0)
+    ops_builtin = schema.BuiltinOperator
+
+    def codigo(op):
+        c = model.operatorCodes[op.opcodeIndex]
+        return max(c.builtinCode, c.deprecatedBuiltinCode)
+
+    graph = model.subgraphs[0]
+    slices = [op for op in graph.operators if codigo(op) == ops_builtin.SLICE]
+    if not slices:
+        return 0
+
+    idx_codigo = next((i for i, c in enumerate(model.operatorCodes)
+                       if max(c.builtinCode, c.deprecatedBuiltinCode) == ops_builtin.STRIDED_SLICE), None)
+    if idx_codigo is None:
+        novo = schema.OperatorCodeT()
+        novo.builtinCode = ops_builtin.STRIDED_SLICE
+        novo.deprecatedBuiltinCode = ops_builtin.STRIDED_SLICE
+        novo.version = 2  # versão com INT8
+        model.operatorCodes.append(novo)
+        idx_codigo = len(model.operatorCodes) - 1
+
+    def ler_int(tensor_idx):
+        t = graph.tensors[tensor_idx]
+        dtype = np.int64 if t.type == schema.TensorType.INT64 else np.int32
+        dados = np.asarray(model.buffers[t.buffer].data, dtype=np.uint8).tobytes()
+        return np.frombuffer(dados, dtype=dtype).astype(np.int64)
+
+    def tensor_constante(nome, valores):
+        buf = schema.BufferT()
+        buf.data = np.frombuffer(np.asarray(valores, dtype=np.int32).tobytes(), dtype=np.uint8)
+        model.buffers.append(buf)
+        t = schema.TensorT()
+        t.shape = np.array([len(valores)], dtype=np.int32)
+        t.type = schema.TensorType.INT32
+        t.buffer = len(model.buffers) - 1
+        t.name = nome.encode()
+        graph.tensors.append(t)
+        return len(graph.tensors) - 1
+
+    for n, op in enumerate(slices):
+        entrada, idx_begin, idx_size = op.inputs[:3]
+        forma = [int(d) for d in graph.tensors[entrada].shape]
+        begin = ler_int(idx_begin)
+        size = ler_int(idx_size)
+        end = [forma[i] if size[i] < 0 else int(begin[i] + size[i]) for i in range(len(forma))]
+        op.opcodeIndex = idx_codigo
+        op.inputs = np.array([
+            entrada,
+            tensor_constante(f"balas_slice_{n}_begin", [int(b) for b in begin]),
+            tensor_constante(f"balas_slice_{n}_end", end),
+            tensor_constante(f"balas_slice_{n}_strides", [1] * len(forma)),
+        ], dtype=np.int32)
+        op.builtinOptionsType = schema.BuiltinOptions.StridedSliceOptions
+        op.builtinOptions = schema.StridedSliceOptionsT()
+
+    tflite_path.write_bytes(_empacotar_alinhado(model))
+    return len(slices)
+
+
 def converter_npu(original: Path, destino: Path, log_path: Path,
                   extras: list[str] | None = None) -> dict:
     proc = subprocess.run(
@@ -345,8 +456,10 @@ def converter_npu(original: Path, destino: Path, log_path: Path,
 
     convertidos = numero(r"Number of operators converted\s*=\s*([\d,]+)")
     total = numero(r"Number of operators total\s*=\s*([\d,]+)")
+    slices = trocar_slice_por_strided_slice(destino)
     ops_npu = listar_ops(destino)
     return {
+        "slices_reescritos": slices,
         "ops_convertidos": convertidos,
         "ops_total": total,
         "razao": f"{convertidos}/{total}" if convertidos is not None and total else "",
