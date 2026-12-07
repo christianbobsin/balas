@@ -99,8 +99,11 @@ def inspect_tflite(model_path: str | Path) -> dict:
     planned = greedy_memory_plan([(_align(nbytes(t)), first[t], last[t]) for t in sorted(first)])
 
     # Dados para o modelo de overhead do TFLM.
+    from python_scripts.dse.builders._graph import lstm_arena_bytes
+
     out_channels = 0
     max_scratch = 0
+    lstm_extra = 0
     for op in ops:
         name = op["op_name"]
         inputs = [int(i) for i in op["inputs"]]
@@ -118,6 +121,10 @@ def inspect_tflite(model_path: str | Path) -> dict:
         elif name == "AVERAGE_POOL_2D":
             cin = int(tensors[inputs[0]]["shape"][-1])
             max_scratch = max(max_scratch, cin * 4)
+        elif name == "UNIDIRECTIONAL_SEQUENCE_LSTM":
+            # Entrada 18 = estado oculto variável, forma (B, S).
+            batch, state = (int(d) for d in tensors[inputs[18]]["shape"])
+            lstm_extra += lstm_arena_bytes(batch, state)
 
     return {
         "ops": [op["op_name"] for op in ops],
@@ -130,6 +137,8 @@ def inspect_tflite(model_path: str | Path) -> dict:
         "num_ops": len(ops),
         "per_channel_outputs": int(out_channels),
         "max_scratch_bytes": int(max_scratch),
+        # Arena das LSTMs fora do grafo (estado, OpData, scratch); 0 sem LSTM.
+        "lstm_extra_bytes": int(lstm_extra),
         "input_shape": tuple(int(d) for d in tensors[model_inputs[0]]["shape"]),
         "input_elements": int(math.prod(int(d) for d in tensors[model_inputs[0]]["shape"])),
     }
@@ -140,7 +149,8 @@ def estimate_tflm_arena(info: dict) -> int:
 
     arena = ativações planejadas (GreedyMemoryPlanner) + parâmetros persistentes por canal
     (multiplicador e shift int32) + metadados por tensor e por op + maior
-    scratch do CMSIS-NN + margem. Calibrado com o ResNet8 de referência:
+    scratch do CMSIS-NN + arena própria das LSTMs (``lstm_arena_bytes``) +
+    margem. Calibrado com o ResNet8 de referência:
     stm32tflm = 56.832 B e ``arena_used_bytes()`` real no STM32 = 54.708 B
     (docs/010 e docs/020).
     """
@@ -152,4 +162,5 @@ def estimate_tflm_arena(info: dict) -> int:
         info["num_tensors"],
         info["num_ops"],
         info["max_scratch_bytes"],
+        info.get("lstm_extra_bytes", 0),
     )

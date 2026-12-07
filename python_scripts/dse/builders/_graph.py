@@ -352,7 +352,32 @@ def greedy_memory_plan(buffers) -> int:
     return max(offsets[i] + buffers[i][0] for i in range(n))
 
 
-def tflm_arena_from_parts(planned, output_channels, num_tensors, num_ops, max_scratch) -> int:
+# Arena extra de cada UNIDIRECTIONAL_SEQUENCE_LSTM int8 (estado int16) no kernel
+# CMSIS-NN do TFLM (tensorflow/lite/micro/kernels/cmsis_nn/unidirectional_sequence_lstm.cc),
+# que é o compilado na libtensorflow-microlite da NXP. Nada disso aparece como
+# tensor de ativação do grafo, então o planner não enxerga:
+#   - OpData persistente (OpDataLSTM + cmsis_nn_lstm_params): 912 B no Cortex-M33,
+#     medido com sizeof() compilando os headers de cpp-project/tflite-test/tensorflow
+#     com arm-none-eabi-g++ (OpDataLSTM = 688 B, cmsis_nn_lstm_params = 220 B).
+#   - 8 vetores persistentes de "kernel sum" (bias efetivo), int32 de tamanho S:
+#     entrada e recorrente de cada um dos 4 gates (CMSIS_NN_PortOpData).
+#   - 3 buffers de scratch int16 de B x S (temp1, temp2 e cell_state do CMSIS-NN).
+#   - Os dois tensores variáveis do estado (oculto int8 e célula int16, B x S),
+#     que o TFLM aloca na arena; o inspect_tflite os via como constantes.
+# Cada alocação do TFLM é alinhada a 16 B. Antes deste termo o pvf01 (S = 32)
+# era estimado em 5.168 B e travava na NXP; com o dobro da arena rodava.
+_LSTM_OPDATA_BYTES = 912
+
+
+def lstm_arena_bytes(batch: int, state: int) -> int:
+    """Arena que uma LSTM unidirecional int8 usa fora do grafo (ver comentário acima)."""
+    persistent = _align16(_LSTM_OPDATA_BYTES) + 8 * _align16(4 * state)
+    scratch = 3 * _align16(2 * batch * state)
+    variables = _align16(batch * state) + _align16(2 * batch * state)
+    return persistent + scratch + variables
+
+
+def tflm_arena_from_parts(planned, output_channels, num_tensors, num_ops, max_scratch, lstm_extra=0) -> int:
     """Arena do TFLM ≈ ativações planejadas + persistente por canal + metadados + scratch.
 
     ``planned`` é o high-water mark do GreedyMemoryPlanner (``greedy_memory_plan``),
@@ -369,7 +394,8 @@ def tflm_arena_from_parts(planned, output_channels, num_tensors, num_ops, max_sc
     # 96 B/op (era 64): com 64, o menor IC da faixa ficava ~0,4% abaixo do pior
     # caso estimado para 32 bits (tail medido no TFLM 64 bits, escalado).
     metadata = 16 * num_tensors + 96 * num_ops
-    return _align16(_align16(planned) + persistent + metadata + max_scratch + 1024)
+    # lstm_extra: soma de lstm_arena_bytes() das LSTMs do modelo (0 sem LSTM).
+    return _align16(_align16(planned) + persistent + metadata + max_scratch + lstm_extra + 1024)
 
 
 # ---------------------------------------------------------------------------

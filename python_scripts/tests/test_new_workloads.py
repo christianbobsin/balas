@@ -247,6 +247,25 @@ class TestNewWorkloads(unittest.TestCase):
     # ainda precisa confirmar.
     OD01_FITS = {"nxp": True, "stm32": False, "nordic": True}
 
+    # -----------------------------------------------------------------------
+    # 7. Arena estimada (só a LSTM do pvf01 recebe o termo lstm_arena_bytes)
+    # -----------------------------------------------------------------------
+    # pvf01: 5.168 B do grafo + 2.224 B da LSTM (S = 32, B = 1):
+    #   OpData 912 + kernel sums 8 x 128 + scratch 3 x 64 + estado 32 + 64.
+    # Com 5.168 B o pvf01 travava na NXP; com 10.336 B rodava (04/12/2026).
+    EXPECTED_ARENA = {"har01": 6592, "ecg01": 10864, "vib01": 15472, "pvf01": 7392, "od01": 170880}
+
+    def test_11_arena_estimate(self):
+        from python_scripts.dse.builders._graph import lstm_arena_bytes
+
+        self.assertEqual(lstm_arena_bytes(1, 32), 2224)
+        for model_id, expected in self.EXPECTED_ARENA.items():
+            with self.subTest(model=model_id):
+                tflite = self._built(model_id)
+                info = inspect_tflite(tflite)
+                self.assertEqual(info["lstm_extra_bytes"], 2224 if model_id == "pvf01" else 0)
+                self.assertEqual(estimate_tensor_arena_size(str(tflite)), expected)
+
     def test_10_od01_board_fit(self):
         tflite = self._built("od01")
         info = inspect_tflite(tflite)
