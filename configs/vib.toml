@@ -1,8 +1,8 @@
 # ===========================================================================
 # DSE — vib01 (item E4: anomalia em vibração, CWRU / IMS Bearing)
 # ===========================================================================
-# Não é um benchmark do MLPerf Tiny. A proposta (Docs_externos/modelos_propostos.pdf)
-# usa o autoencoder denso do AD "para comparar áudio e vibração com o mesmo
+# Não é um benchmark do MLPerf Tiny. A proposta da suíte estendida
+# (docs/new-benchmarks/vib01.md) usa o autoencoder denso do AD "para comparar áudio e vibração com o mesmo
 # modelo": por isso o grid, o base_seed e as restrições são IGUAIS aos do
 # configs/ad.toml e só a entrada/saída muda (512 = espectro de magnitude de
 # uma FFT de 1.024 amostras, contra 640 do AD).

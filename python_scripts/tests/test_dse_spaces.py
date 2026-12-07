@@ -68,7 +68,7 @@ ALLOWED_OPS = {"human_activity": {"MAX_POOL_2D"}, "ecg_classification": {"MEAN"}
 # O ecg01 tem só 6 dimensões (sem largura por camada): o espaço é pequeno o
 # bastante para ser medido inteiro, em vez de estar na casa dos milhões.
 IN_BAND_RANGE = {"ecg.toml": (5_000, 20_000)}
-# Spec balas do har01 (Docs_externos/modelos_propostos.pdf, item E1).
+# Spec balas do har01 (item E1; ver docs/new-benchmarks/har01.md).
 HAR_REFERENCE = {"macs": 452_992, "params": 9_926,
                  "ops": ["CONV_2D", "MAX_POOL_2D", "CONV_2D", "MAX_POOL_2D", "CONV_2D",
                          "AVERAGE_POOL_2D", "FULLY_CONNECTED", "SOFTMAX"]}

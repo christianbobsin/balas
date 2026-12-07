@@ -1,8 +1,8 @@
 # ===========================================================================
 # DSE — Human Activity Recognition (har01, item E1: CNN 1D, UCI-HAR)
 # ===========================================================================
-# Não é um benchmark do MLPerf Tiny: a referência é a "Spec balas" do E1
-# (Docs_externos/modelos_propostos.pdf). Entrada 128x1x9 (2,56 s a 50 Hz,
+# Não é um benchmark do MLPerf Tiny: a referência é a "Spec balas" do item E1
+# da suíte estendida (docs/new-benchmarks/har01.md). Entrada 128x1x9 (2,56 s a 50 Hz,
 # 9 canais inerciais); Conv(5x1) 16 -> MaxPool -> Conv(5x1) 32 -> MaxPool ->
 # Conv(3x1) 64 -> AvgPool -> Dense 6. 9.926 params, 452.992 MACs.
 #

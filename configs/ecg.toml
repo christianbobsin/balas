@@ -1,8 +1,8 @@
 # ===========================================================================
 # DSE — ecg01 (item E3: classificação de batimentos de ECG, MIT-BIH)
 # ===========================================================================
-# Não é um benchmark do MLPerf Tiny: a referência é a "Spec balas" do E3
-# (Docs_externos/modelos_propostos.pdf), versão simplificada do tiny
+# Não é um benchmark do MLPerf Tiny: a referência é a "Spec balas" do item E3
+# da suíte estendida (docs/new-benchmarks/ecg01.md), versão simplificada do tiny
 # transformer do S177. Entrada 256x1 -> 16 tokens de 16 amostras -> Dense 16
 # -> 2 blocos (MHA 2 cabeças, key_dim 8, FFN 32) -> média -> Dense 5.
 # 4.713 params, 86.096 MACs.
