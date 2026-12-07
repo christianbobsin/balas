@@ -14,6 +14,9 @@
 # Referência (defaults = MLPerf Tiny v1.0/v1.1): 265.864 params, 264.192 MACs.
 # Entrada 640, 4 camadas de 128 no encoder, gargalo de 8, 4 camadas de 128 no
 # decoder, saída linear de 640, ReLU.
+#
+# configs/vib.toml (vib01) usa este mesmo grid com entrada 512 para que as
+# iterações dos dois fiquem pareadas: ao mudar o grid aqui, mudar lá também.
 
 [experiment]
 name = "dse_ad"

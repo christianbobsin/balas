@@ -43,6 +43,8 @@ NEW_TOMLS = {
     "vww.toml": "visual_wake_words",
     "ad.toml": "anomaly_detection",
     "har.toml": "human_activity",
+    "vib.toml": "vibration_anomaly",
+    "ecg.toml": "ecg_classification",
 }
 REFERENCE_TOMLS = {
     "cifar_10_reference.toml": "cifar_ten",
@@ -50,6 +52,8 @@ REFERENCE_TOMLS = {
     "vww_reference.toml": "visual_wake_words",
     "ad_reference.toml": "anomaly_detection",
     "new_workloads/har01_reference.toml": "human_activity",
+    "new_workloads/vib01_reference.toml": "vibration_anomaly",
+    "new_workloads/ecg01_reference.toml": "ecg_classification",
 }
 # Números do MLPerf Tiny conferidos nos .tflite oficiais (mlcommons/tiny).
 OFFICIAL = {
@@ -60,7 +64,10 @@ OFFICIAL = {
 }
 FORBIDDEN_OPS = {"SHAPE", "STRIDED_SLICE", "PACK", "MEAN", "GELU", "MAX_POOL_2D"}
 # O har01 usa MaxPool na própria referência (Spec balas do item E1).
-ALLOWED_OPS = {"human_activity": {"MAX_POOL_2D"}}
+ALLOWED_OPS = {"human_activity": {"MAX_POOL_2D"}, "ecg_classification": {"MEAN"}}
+# O ecg01 tem só 6 dimensões (sem largura por camada): o espaço é pequeno o
+# bastante para ser medido inteiro, em vez de estar na casa dos milhões.
+IN_BAND_RANGE = {"ecg.toml": (5_000, 20_000)}
 # Spec balas do har01 (Docs_externos/modelos_propostos.pdf, item E1).
 HAR_REFERENCE = {"macs": 452_992, "params": 9_926,
                  "ops": ["CONV_2D", "MAX_POOL_2D", "CONV_2D", "MAX_POOL_2D", "CONV_2D",
@@ -133,6 +140,36 @@ class TestAnalyticCost(unittest.TestCase):
         self.assertEqual(ops.count("DEPTHWISE_CONV_2D"), 4)
         self.assertEqual(ops.count("MAX_POOL_2D"), 3)
         self.assertEqual(ops.count("FULLY_CONNECTED"), 2)
+
+    def test_vib_grid_matches_ad_and_iterations_pair(self):
+        """vib.toml = ad.toml com entrada 512: mesmas iterações sorteiam o mesmo modelo."""
+        ad = load_dse_config(CONFIGS / "ad.toml")
+        vib = load_dse_config(CONFIGS / "vib.toml")
+        for key in ("grid", "constraints", "base_seed"):
+            self.assertEqual(ad[key], vib[key], key)
+        self.assertEqual(tuple(vib["input_shape"]), (1, 512))
+        self.assertEqual(vib["num_classes"], 512)
+        builder = get_builder_module("vibration_anomaly")
+        self.assertIs(builder, get_builder_module("anomaly_detection"))
+        ref = builder.estimate_cost({}, vib["input_shape"], vib["num_classes"])
+        self.assertEqual((ref["params"], ref["macs"]), (232_968, 231_424))
+        pares = sum(sample_config(ad, builder, ad["base_seed"] + i).hash_id
+                    == sample_config(vib, builder, vib["base_seed"] + i).hash_id for i in range(100))
+        self.assertGreaterEqual(pares, 95)
+
+    def test_ecg_reference_matches_spec(self):
+        ecg = get_builder_module("ecg_classification")
+        cost = ecg.estimate_cost({})
+        self.assertEqual((cost["params"], cost["macs"]), (4_713, 86_096))
+        self.assertEqual(len(cost["ops"]), 49)
+        self.assertEqual(cost["ops"].count("BATCH_MATMUL"), 4)
+        self.assertEqual(cost["ops"].count("TRANSPOSE"), 8)
+        # Uma cabeça: só a key é transposta (1 TRANSPOSE por bloco, em vez de 4).
+        self.assertEqual(ecg.estimate_cost({"num_heads": 1})["ops"].count("TRANSPOSE"), 2)
+        # Ativação não fundida: um op a mais por bloco, só na FFN.
+        self.assertEqual(ecg.estimate_cost({"activation": "tanh"})["ops"].count("TANH"), 2)
+        with self.assertRaises(ValueError):
+            ecg.estimate_cost({"patch_size": 24})
 
     def test_har_canonical_rules(self):
         har = get_builder_module("human_activity")
@@ -318,8 +355,9 @@ class TestConstrainedSampling(unittest.TestCase):
         for toml in NEW_TOMLS:
             with self.subTest(toml=toml):
                 r = analyze(CONFIGS / toml, samples=3000, seed=1)
-                self.assertGreaterEqual(r["in_band_models"], 1_000_000)
-                self.assertLessEqual(r["in_band_models"], 10_000_000)
+                lo, hi = IN_BAND_RANGE.get(toml, (1_000_000, 10_000_000))
+                self.assertGreaterEqual(r["in_band_models"], lo)
+                self.assertLessEqual(r["in_band_models"], hi)
                 self.assertGreater(r["distinct_models"], r["in_band_models"])
 
     def test_nxp_heap_limit_blocks_vww_only(self):

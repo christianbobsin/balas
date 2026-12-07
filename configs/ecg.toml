@@ -1,0 +1,48 @@
+# ===========================================================================
+# DSE — ecg01 (item E3: classificação de batimentos de ECG, MIT-BIH)
+# ===========================================================================
+# Não é um benchmark do MLPerf Tiny: a referência é a "Spec balas" do E3
+# (Docs_externos/modelos_propostos.pdf), versão simplificada do tiny
+# transformer do S177. Entrada 256x1 -> 16 tokens de 16 amostras -> Dense 16
+# -> 2 blocos (MHA 2 cabeças, key_dim 8, FFN 32) -> média -> Dense 5.
+# 4.713 params, 86.096 MACs.
+#
+# É o único workload da suíte com atenção (BATCH_MATMUL entre ativações,
+# SOFTMAX e TRANSPOSE). Na NPU, o neutron_compiler converte as FULLY_CONNECTED
+# e os BATCH_MATMUL; TRANSPOSE, MUL (escalas) e SOFTMAX ficam na CPU.
+#
+# O grid varia a tokenização (patch_size: 32, 16 ou 8 tokens; a atenção custa
+# ~tokens²), a largura, a atenção (cabeças e key_dim), a profundidade, a FFN e
+# a ativação da FFN (a atenção continua com softmax).
+
+[experiment]
+name = "dse_ecg"
+benchmark = "ecg_classification"
+base_seed = 72
+profiling_samples = 10
+output_csv = "artifacts/{target}/dse_ecg.csv"
+output_map = "artifacts/{target}/dse_ecg_map.json"
+
+[hyperparameters.grid]
+# Amostras por token: 256 / patch_size tokens (referência 16 -> 16 tokens).
+patch_size = [8, 16, 32]
+# Dimensão do embedding (referência 16).
+embed_dim = [8, 16, 24, 32, 48]
+# Atenção: cabeças e dimensão por cabeça (referência 2 x 8; o S177 usa 8 cabeças).
+num_heads = [1, 2, 4, 8]
+key_dim = [4, 8, 16]
+# Blocos encoder (referência 2).
+num_blocks = [1, 2, 3, 4]
+# FFN = ffn_ratio x embed_dim (referência 2 -> 32).
+ffn_ratio = [1, 2, 4]
+
+# Ativação da FFN (ver comentário em cifar_10.toml).
+activation = ["relu", "relu6", "leaky_relu", "hard_swish", "sigmoid", "tanh"]
+leaky_slope = [0.1, 0.3]
+
+[hyperparameters.constraints]
+params_ratio = [0.3, 3.0]
+
+[model_specs]
+input_shape = [256, 1]
+num_classes = 5

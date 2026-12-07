@@ -1,5 +1,5 @@
 # Referência fase 1 — ecg01 (E3): transformer pequeno para batimentos de ECG (MIT-BIH Arrhythmia).
-# Modelo único com pesos aleatórios; sem espaço de busca nesta fase.
+# Modelo único com pesos aleatórios; o espaço de busca fica em configs/ecg.toml.
 # Esperado: 4.713 params, 86.096 MACs.
 
 [experiment]
@@ -11,7 +11,12 @@ output_csv = "artifacts/{target}/ecg01_reference.csv"
 output_map = "artifacts/{target}/ecg01_reference_map.json"
 
 [hyperparameters.grid]
-variant = ["reference"]
+patch_size = [16]
+embed_dim = [16]
+num_heads = [2]
+key_dim = [8]
+num_blocks = [2]
+ffn_ratio = [2]
 
 [model_specs]
 input_shape = [256, 1]

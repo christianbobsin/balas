@@ -118,6 +118,12 @@ MODELOS = {
     # formato novo, sem grids antigos (dse, dse_novo).
     "har": {"referencia": "configs/new_workloads/har01_reference.toml",
             "sincronizado": "configs/har.toml"},
+    # vib01 (item E4): mesmo autoencoder e mesmo grid do AD, entrada 512.
+    "vib": {"referencia": "configs/new_workloads/vib01_reference.toml",
+            "sincronizado": "configs/vib.toml"},
+    # ecg01 (item E3): tiny transformer (atenção com BATCH_MATMUL e TRANSPOSE).
+    "ecg": {"referencia": "configs/new_workloads/ecg01_reference.toml",
+            "sincronizado": "configs/ecg.toml"},
 }
 
 FIRMWARE_ORIGINAL_DIR = REPO_ROOT / "cpp-project" / "npu-tflite-test"
@@ -140,6 +146,19 @@ NEUTRON_COMPILER = os.environ.get(
 )
 NEUTRON_TARGET = "mcxn94x"
 
+# Opções extras do neutron_compiler por modelo.
+#
+# ecg: o passe ConvertInt8ToUint8 troca a saída dos SOFTMAX da atenção de INT8
+# para UINT8 (o BATCH_MATMUL da Neutron quer probabilidades sem sinal). O
+# SOFTMAX fica na CPU e o TFLM não tem kernel INT8 -> UINT8: AllocateTensors
+# falha com "Node SOFTMAX failed to prepare" (o --help do compilador admite a
+# limitação). Sem o passe, o SOFTMAX fica INT8 e o BATCH_MATMUL probs x V roda
+# na CPU (o Q x K^T continua na NPU). Não vale para os outros modelos: o mesmo
+# passe é o que leva o LOGISTIC (sigmoid) para a NPU, e mudaria os já medidos.
+NEUTRON_ARGS = {
+    "ecg": ["--exclude-graph-passes", "ConvertInt8ToUint8"],
+}
+
 # Arena fixa do firmware: o máximo que cabe na SRAM principal de 384 KB,
 # depois de .data/.bss do firmware (~3 KB), heap (32 KB) e pilha (8 KB).
 # Sobra ~1 KB; se o firmware crescer e o link estourar, todo modelo vira
@@ -156,7 +175,7 @@ FIRMWARE_OPS = {
     "AVERAGE_POOL_2D", "MAX_POOL_2D", "ADD", "MUL", "SUB", "PAD", "RESHAPE",
     "SOFTMAX", "LOGISTIC", "RELU", "RELU6", "MEAN", "QUANTIZE", "DEQUANTIZE",
     "CONCATENATION", "SHAPE", "STRIDED_SLICE", "PACK", "SQUEEZE", "TANH",
-    "LEAKY_RELU", "HARD_SWISH",
+    "LEAKY_RELU", "HARD_SWISH", "BATCH_MATMUL", "TRANSPOSE",
 }
 
 SAIDA_DIR = REPO_ROOT / "artifacts" / "cpu_vs_npu"
@@ -308,10 +327,11 @@ def comparar_saidas(placa_hex: str | None, pc: bytes) -> str:
 # Conversão para a NPU
 # ---------------------------------------------------------------------------
 
-def converter_npu(original: Path, destino: Path, log_path: Path) -> dict:
+def converter_npu(original: Path, destino: Path, log_path: Path,
+                  extras: list[str] | None = None) -> dict:
     proc = subprocess.run(
         [NEUTRON_COMPILER, "--input", str(original), "--output", str(destino),
-         "--target", NEUTRON_TARGET],
+         "--target", NEUTRON_TARGET, *(extras or [])],
         capture_output=True, text=True,
     )
     log = proc.stdout + proc.stderr
@@ -601,7 +621,11 @@ def rodar_backend(tflite_path: Path, nome: str, porta: str, pasta: Path, backend
     r["saida_hex"] = med["saida_hex"]
     if med["erro"]:
         texto = med["log"]
-        if re.search(r"Failed to resize buffer|too small|AllocateTensors\(\) failed", texto):
+        if "failed to prepare" in texto:
+            # Um kernel recusou tipos/quantização no Prepare. AllocateTensors()
+            # também falha, mas não é falta de memória.
+            r["status"] = "op_nao_suportado"
+        elif re.search(r"Failed to resize buffer|too small|AllocateTensors\(\) failed", texto):
             r["status"] = "nao_cabe_ram"
         elif "Didn't find op" in texto or "is not supported" in texto:
             r["status"] = "op_nao_suportado"
@@ -726,7 +750,8 @@ def processar_variante(apelido, modo, iteracao, cfg, builder, config, hp_list, h
     # medição: o modelo original ainda é medido na CPU.
     npu_tflite = pasta / "npu.tflite"
     try:
-        conv = converter_npu(original, npu_tflite, pasta / "neutron.log")
+        conv = converter_npu(original, npu_tflite, pasta / "neutron.log",
+                             NEUTRON_ARGS.get(apelido))
         erro_conversao = ""
     except RuntimeError as e:
         conv = None

@@ -1,0 +1,62 @@
+# ===========================================================================
+# DSE — vib01 (item E4: anomalia em vibração, CWRU / IMS Bearing)
+# ===========================================================================
+# Não é um benchmark do MLPerf Tiny. A proposta (Docs_externos/modelos_propostos.pdf)
+# usa o autoencoder denso do AD "para comparar áudio e vibração com o mesmo
+# modelo": por isso o grid, o base_seed e as restrições são IGUAIS aos do
+# configs/ad.toml e só a entrada/saída muda (512 = espectro de magnitude de
+# uma FFT de 1.024 amostras, contra 640 do AD).
+#
+# Como os grids e o seed são iguais, a iteração i daqui sorteia o mesmo modelo
+# (mesmos hiperparâmetros e hash) que a iteração i do AD em ~98% dos casos:
+# o experimento fica pareado (mesma arquitetura com entrada 640 x 512).
+# Ao mudar o grid de um dos dois, mudar o do outro também.
+#
+# Números (space_report.py, Monte Carlo com 30.000 amostras):
+#   grid bruto ........ 75.497.472 combinações
+#   distintos ......... 4.855.200 modelos
+#   na faixa .......... ~4,06 milhões (params entre 0,3x e 3,5x a referência)
+#   mistura estimada .. cabe nas 3 placas ~100% (a referência é 12% menor que
+#                       a do AD, então o maior modelo também é: ~815 mil params)
+#
+# Referência (Spec balas do E4): 232.968 params, 231.424 MACs. Entrada 512,
+# 4 camadas de 128 no encoder, gargalo de 8, 4 camadas de 128 no decoder,
+# saída linear de 512, ReLU.
+
+[experiment]
+name = "dse_vib"
+benchmark = "vibration_anomaly"
+base_seed = 72
+profiling_samples = 10
+output_csv = "artifacts/{target}/dse_vib.csv"
+output_map = "artifacts/{target}/dse_vib_map.json"
+
+[hyperparameters.grid]
+# Profundidade separada do encoder e do decoder.
+enc_layers = [1, 2, 3, 4]
+dec_layers = [1, 2, 3, 4]
+
+# Largura de cada camada. enc_units_1 é a mais próxima da entrada; dec_units_1 é
+# a mais próxima do gargalo. Larguras de camadas que não existem são ignoradas.
+enc_units_1 = [64, 128, 256, 512]
+enc_units_2 = [64, 128, 256, 512]
+enc_units_3 = [64, 128, 256, 512]
+enc_units_4 = [64, 128, 256, 512]
+dec_units_1 = [64, 128, 256, 512]
+dec_units_2 = [64, 128, 256, 512]
+dec_units_3 = [64, 128, 256, 512]
+dec_units_4 = [64, 128, 256, 512]
+
+# Largura do gargalo (referência 8).
+bottleneck_units = [4, 8, 12, 16, 24, 32]
+
+# Função de ativação das camadas ocultas (a saída continua linear).
+activation = ["relu", "relu6", "leaky_relu", "hard_swish", "sigmoid", "tanh"]
+leaky_slope = [0.1, 0.3]
+
+[hyperparameters.constraints]
+params_ratio = [0.3, 3.5]
+
+[model_specs]
+input_shape = [1, 512]
+num_classes = 512

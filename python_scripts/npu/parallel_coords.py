@@ -32,7 +32,7 @@ import hiplot as hip
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RESULTADOS_DIR = REPO_ROOT / "artifacts" / "cpu_vs_npu"
-MODELOS = ["kws", "vww", "ic", "ad", "har"]
+MODELOS = ["kws", "vww", "ic", "ad", "har", "vib", "ecg"]
 
 # Métricas (colunas do CSV) -> nome do eixo no gráfico.
 METRICAS = {
@@ -130,7 +130,7 @@ def gerar(modelo: str, modo: str, saida: Path) -> Path:
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--modelos", default=",".join(MODELOS), help="kws,vww,ic,ad,har (padrão: todos)")
+    p.add_argument("--modelos", default=",".join(MODELOS), help="kws,vww,ic,ad,har,vib,ecg (padrão: todos)")
     p.add_argument("--modo", default="dse_novo", help="sufixo do CSV (padrão: dse_novo)")
     p.add_argument("--saida", type=Path, default=RESULTADOS_DIR / "graficos",
                    help="pasta dos HTMLs (padrão: artifacts/cpu_vs_npu/graficos)")

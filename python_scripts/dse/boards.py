@@ -118,6 +118,9 @@ def estimate_tflite_bytes(cost: dict) -> int:
     operador. Erro máximo: 5,3% (IC), 6,5% (KWS), 4,5% (VWW), 14,4% (AD,
     sempre superestimando).
     """
+    if cost.get("tflite_bytes_estimate"):
+        # Builders cuja estrutura foge da calibração abaixo trazem a própria.
+        return int(cost["tflite_bytes_estimate"])
     ops = len(cost.get("ops", ())) or 1
     channels = cost.get("output_channels") or 0
     return max(int(cost["params"]), int(0.935 * cost["params"] + 27 * channels + 461 * ops - 485))

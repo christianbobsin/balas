@@ -16,7 +16,7 @@ tflite::MicroOpResolver &MODEL_GetOpsResolver()
     // NPU + o que sobrou na CPU). Por isso registra um superconjunto fixo de
     // operadores. A lista precisa bater com FIRMWARE_OPS em
     // python_scripts/npu/cpu_vs_npu.py, que recusa modelos com outros ops.
-    static tflite::MicroMutableOpResolver<26> s_microOpResolver;
+    static tflite::MicroMutableOpResolver<28> s_microOpResolver;
 
     s_microOpResolver.AddCustom(tflite::GetString_NEUTRON_GRAPH(), tflite::Register_NEUTRON_GRAPH());
     s_microOpResolver.AddConv2D();
@@ -45,6 +45,9 @@ tflite::MicroOpResolver &MODEL_GetOpsResolver()
     // Ativações do grid de DSE (configs/*.toml) que não são fundidas na conv.
     s_microOpResolver.AddLeakyRelu();
     s_microOpResolver.AddHardSwish();
+    // Atenção do ecg01 (tiny transformer, item E3 da suíte estendida).
+    s_microOpResolver.AddBatchMatMul();
+    s_microOpResolver.AddTranspose();
 
     return s_microOpResolver;
 }
