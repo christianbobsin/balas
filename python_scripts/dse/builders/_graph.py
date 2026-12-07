@@ -183,6 +183,15 @@ class GraphSpec:
         ho, wo = max(1, (h - ph) // ph + 1), max(1, (w - pw) // pw + 1)
         return self._add(Node(name, "avgpool", [x], (ho, wo, c), dict(pool=(ph, pw))))
 
+    def maxpool(self, name, x, pool):
+        """MaxPooling2D com padding 'valid' e stride = pool (default do Keras)."""
+        h, w, c = self.shape(x)
+        ph, pw = _pair(pool)
+        if ph > h or pw > w:
+            raise ValueError(f"{name}: pool {ph}x{pw} maior que o mapa {h}x{w}.")
+        ho, wo = (h - ph) // ph + 1, (w - pw) // pw + 1
+        return self._add(Node(name, "maxpool", [x], (ho, wo, c), dict(pool=(ph, pw))))
+
     def flatten(self, name, x):
         return self._add(Node(name, "flatten", [x], (int(math.prod(self.shape(x))),)))
 
@@ -225,6 +234,7 @@ class GraphSpec:
                     "dense": "FULLY_CONNECTED",
                     "add": "ADD",
                     "avgpool": "AVERAGE_POOL_2D",
+                    "maxpool": "MAX_POOL_2D",
                 }[node.op]
 
             out = node.name
@@ -441,6 +451,8 @@ def build_keras(spec: GraphSpec, model_name: str = "model"):
             layer = layers.Add(name=node.name)
         elif node.op == "avgpool":
             layer = layers.AveragePooling2D(pool_size=a["pool"], name=node.name)
+        elif node.op == "maxpool":
+            layer = layers.MaxPooling2D(pool_size=a["pool"], name=node.name)
         elif node.op == "flatten":
             layer = layers.Flatten(name=node.name)
         else:  # pragma: no cover - IR inválido

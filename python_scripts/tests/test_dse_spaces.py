@@ -42,12 +42,14 @@ NEW_TOMLS = {
     "kws.toml": "keyword_spotting",
     "vww.toml": "visual_wake_words",
     "ad.toml": "anomaly_detection",
+    "har.toml": "human_activity",
 }
 REFERENCE_TOMLS = {
     "cifar_10_reference.toml": "cifar_ten",
     "kws_reference.toml": "keyword_spotting",
     "vww_reference.toml": "visual_wake_words",
     "ad_reference.toml": "anomaly_detection",
+    "new_workloads/har01_reference.toml": "human_activity",
 }
 # Números do MLPerf Tiny conferidos nos .tflite oficiais (mlcommons/tiny).
 OFFICIAL = {
@@ -57,6 +59,12 @@ OFFICIAL = {
     "anomaly_detection": {"macs": 264_192, "params": 265_864, "peak": 768},
 }
 FORBIDDEN_OPS = {"SHAPE", "STRIDED_SLICE", "PACK", "MEAN", "GELU", "MAX_POOL_2D"}
+# O har01 usa MaxPool na própria referência (Spec balas do item E1).
+ALLOWED_OPS = {"human_activity": {"MAX_POOL_2D"}}
+# Spec balas do har01 (Docs_externos/modelos_propostos.pdf, item E1).
+HAR_REFERENCE = {"macs": 452_992, "params": 9_926,
+                 "ops": ["CONV_2D", "MAX_POOL_2D", "CONV_2D", "MAX_POOL_2D", "CONV_2D",
+                         "AVERAGE_POOL_2D", "FULLY_CONNECTED", "SOFTMAX"]}
 
 
 def legacy_sample(grid: dict, seed: int):
@@ -105,6 +113,36 @@ class TestAnalyticCost(unittest.TestCase):
         for benchmark, ops in expected.items():
             with self.subTest(benchmark=benchmark):
                 self.assertEqual(get_builder_module(benchmark).estimate_cost({})["ops"], ops)
+
+    def test_har_reference_matches_spec(self):
+        cost = get_builder_module("human_activity").estimate_cost({})
+        self.assertEqual(cost["macs"], HAR_REFERENCE["macs"])
+        self.assertEqual(cost["params"], HAR_REFERENCE["params"])
+        self.assertEqual(cost["ops"], HAR_REFERENCE["ops"])
+
+    def test_har_tinytnas_template_in_grid(self):
+        """O molde do TinyTNAS (S265) é alcançável pelo grid do har.toml."""
+        cfg = load_dse_config(CONFIGS / "har.toml")
+        tinytnas = {"conv_type": "separable", "channel_growth": 1.5, "kernel_first": 3,
+                    "kernel_mid": 3, "kernel_last": 3, "downsample": "maxpool"}
+        for key, value in tinytnas.items():
+            self.assertIn(value, cfg["grid"][key], key)
+        ops = get_builder_module("human_activity").estimate_cost(
+            dict(tinytnas, conv_blocks=4, base_channels=8, downsample_blocks=3, dense_units=16)
+        )["ops"]
+        self.assertEqual(ops.count("DEPTHWISE_CONV_2D"), 4)
+        self.assertEqual(ops.count("MAX_POOL_2D"), 3)
+        self.assertEqual(ops.count("FULLY_CONNECTED"), 2)
+
+    def test_har_canonical_rules(self):
+        har = get_builder_module("human_activity")
+        c = har.canonicalize({"conv_blocks": 2, "downsample_blocks": 3, "downsample": "stride",
+                              "kernel_mid": 7})
+        self.assertEqual(c["downsample_blocks"], 1)
+        self.assertIsNone(c["kernel_mid"])
+        c = har.canonicalize({"conv_blocks": 4, "downsample_blocks": 0, "downsample": "avgpool"})
+        self.assertIsNone(c["downsample"])
+        self.assertEqual(har.estimate_cost({"window_length": 256})["input_shape"], (256, 1, 9))
 
     def test_non_fused_activation_adds_one_op_per_activation(self):
         # relu e relu6 são fundidas; as demais aparecem uma vez por ativação.
@@ -421,7 +459,7 @@ class TestConfigCheckpointErrors(unittest.TestCase):
 
     def test_resolver_covers_every_reachable_op(self):
         reachable = set()
-        for benchmark in OFFICIAL:
+        for benchmark in [*OFFICIAL, "human_activity"]:
             for act in ACTIVATIONS:
                 reachable.update(get_builder_module(benchmark).estimate_cost({"activation": act})["ops"])
         self.assertTrue(reachable <= set(resolver_map), reachable - set(resolver_map))
@@ -656,7 +694,7 @@ class TestGeneratedModels(unittest.TestCase):
     def tearDownClass(cls):
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
-    def _check_model(self, path, cost, label):
+    def _check_model(self, path, cost, label, benchmark=None):
         import numpy as np
         import tensorflow as tf
         from python_scripts.dse.tflite_inspect import inspect_tflite
@@ -672,12 +710,17 @@ class TestGeneratedModels(unittest.TestCase):
         # Planner do TFLM simulado: o analítico tem de bater exatamente com o .tflite.
         self.assertEqual(info["planned_activation_bytes"], cost["planned_activation_bytes"],
                          f"{label}: ativações planejadas (GreedyMemoryPlanner)")
-        self.assertFalse(set(info["ops"]) & FORBIDDEN_OPS, f"{label}: op proibido {info['ops']}")
+        forbidden = FORBIDDEN_OPS - ALLOWED_OPS.get(benchmark, set())
+        self.assertFalse(set(info["ops"]) & forbidden, f"{label}: op proibido {info['ops']}")
         self.assertTrue(set(info["ops"]) <= set(resolver_map), f"{label}: op fora do resolver")
         self.assertEqual(info["input_shape"][1:], tuple(cost["input_shape"]), f"{label}: entrada")
         est = estimate_tflite_bytes(cost)
         # Calibração: erro máximo de 14,4% (AD) em 88 modelos; 20% detecta regressão.
-        self.assertLess(abs(est - info["tflite_bytes"]) / info["tflite_bytes"], 0.20,
+        # O har01 tem modelos de ~1 mil params com uma dezena de ativações não
+        # fundidas: os ~461 B de metadados por op dominam e a fórmula superestima
+        # até ~21% (lado seguro; ~13 KB contra ~900 KB de flash livre).
+        tolerance = 0.30 if benchmark == "human_activity" else 0.20
+        self.assertLess(abs(est - info["tflite_bytes"]) / info["tflite_bytes"], tolerance,
                         f"{label}: tamanho estimado {est} vs real {info['tflite_bytes']}")
 
         from python_scripts.dse.tflite_inspect import make_interpreter
@@ -687,7 +730,11 @@ class TestGeneratedModels(unittest.TestCase):
         self.assertEqual(interp.get_output_details()[0]["dtype"], np.int8)
         self.assertGreater(interp.get_input_details()[0]["quantization"][0], 0)
         tensors = {t["index"]: t for t in interp.get_tensor_details()}
-        for op in interp._get_ops_details():
+        ops_details = interp._get_ops_details()
+        # Só a cabeça precisa ser pooling global; o har01 também reduz o tempo
+        # com AveragePooling (2x1) entre blocos (downsample = "avgpool").
+        avg_pools = [i for i, op in enumerate(ops_details) if op["op_name"] == "AVERAGE_POOL_2D"]
+        for index, op in enumerate(ops_details):
             inputs = [int(i) for i in op["inputs"]]
             if op["op_name"] == "FULLY_CONNECTED":
                 self.assertTrue(len(inputs) > 2 and inputs[2] >= 0, f"{label}: FC sem bias")
@@ -696,7 +743,7 @@ class TestGeneratedModels(unittest.TestCase):
             elif op["op_name"] in ("CONV_2D", "DEPTHWISE_CONV_2D"):
                 self.assertGreater(len(tensors[inputs[1]]["quantization_parameters"]["scales"]), 1,
                                    f"{label}: conv deveria ser por canal")
-            elif op["op_name"] == "AVERAGE_POOL_2D":
+            elif op["op_name"] == "AVERAGE_POOL_2D" and index == avg_pools[-1]:
                 out = tensors[int(op["outputs"][0])]["shape"]
                 self.assertEqual(list(out[1:3]), [1, 1], f"{label}: pooling não é global")
         return info
@@ -712,7 +759,7 @@ class TestGeneratedModels(unittest.TestCase):
                     path = builder.build_and_quantize_model(
                         s.config, f"{benchmark}_{i}", self.tmp, cfg["input_shape"], cfg["num_classes"]
                     )
-                    self._check_model(path, s.cost, label)
+                    self._check_model(path, s.cost, label, benchmark)
 
     def test_every_activation_on_reference_topology(self):
         from python_scripts.dse.tflite_inspect import inspect_tflite

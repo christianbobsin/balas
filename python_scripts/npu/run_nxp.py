@@ -5,7 +5,7 @@ Launcher unificado para testes na NXP MCXN947 (CPU e NPU).
 Comandos disponíveis:
   check        Diagnostica o ambiente (IDE, SDK, compilador Neutron, permissões)
   dry-run      Executa teste rápido de 1 modelo de cada benchmark no PC (sem placa)
-  referencia   Executa os 4 modelos de referência do MLPerf Tiny na placa
+  referencia   Executa os modelos de referência (MLPerf Tiny e har01) na placa
   aleatorio    Executa busca aleatória nos grids DSE (formato clássico do BALAS)
   completo     Executa a bateria sistemática completa (todas as variantes dos grids novos)
   sincronizado Executa os mesmos modelos, na mesma ordem (iteration_index), que as
@@ -77,7 +77,7 @@ def main() -> int:
         "sincronizado",
         help="Mesmos modelos e ordem das outras placas (configs/*.toml), com rodízio por tempo",
     )
-    p_sinc.add_argument("--modelos", default="all", help="kws, vww, ic, ad ou all (padrão: all)")
+    p_sinc.add_argument("--modelos", default="all", help="kws, vww, ic, ad, har ou all (padrão: all)")
     p_sinc.add_argument("--porta", default=None,
                         help="porta serial da placa (padrão: BALAS_SERIAL_PORT do .balas.env)")
     p_sinc.add_argument("--fatia-min", type=float, default=None,

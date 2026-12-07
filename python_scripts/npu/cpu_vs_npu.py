@@ -114,6 +114,10 @@ MODELOS = {
     "ad": {"referencia": "configs/ad_reference.toml", "dse": "configs/ad.toml",
            "dse_novo": "configs/cpu_vs_npu/ad_dse_novo.toml",
            "sincronizado": "configs/ad.toml"},
+    # har01 (item E1 da suíte estendida, fora do MLPerf Tiny): só existe no
+    # formato novo, sem grids antigos (dse, dse_novo).
+    "har": {"referencia": "configs/new_workloads/har01_reference.toml",
+            "sincronizado": "configs/har.toml"},
 }
 
 FIRMWARE_ORIGINAL_DIR = REPO_ROOT / "cpp-project" / "npu-tflite-test"
@@ -949,10 +953,15 @@ def main() -> int:
 
     args.backends = [b.strip() for b in args.backends.split(",") if b.strip()]
 
-    apelidos = list(MODELOS) if args.modelos == "all" else [m.strip() for m in args.modelos.split(",")]
+    if args.modelos == "all":
+        apelidos = [a for a in MODELOS if args.modo in MODELOS[a]]
+    else:
+        apelidos = [m.strip() for m in args.modelos.split(",")]
     for a in apelidos:
         if a not in MODELOS:
             p.error(f"modelo desconhecido: {a} (use {', '.join(MODELOS)})")
+        if args.modo not in MODELOS[a]:
+            p.error(f"o modelo {a} não tem o modo {args.modo} (modos: {', '.join(MODELOS[a])})")
 
     _carregar_env()
     porta = args.porta or default_serial_port()

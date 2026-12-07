@@ -1,0 +1,60 @@
+# ===========================================================================
+# DSE — Human Activity Recognition (har01, item E1: CNN 1D, UCI-HAR)
+# ===========================================================================
+# Não é um benchmark do MLPerf Tiny: a referência é a "Spec balas" do E1
+# (Docs_externos/modelos_propostos.pdf). Entrada 128x1x9 (2,56 s a 50 Hz,
+# 9 canais inerciais); Conv(5x1) 16 -> MaxPool -> Conv(5x1) 32 -> MaxPool ->
+# Conv(3x1) 64 -> AvgPool -> Dense 6. 9.926 params, 452.992 MACs.
+#
+# O grid varia o que é próprio de série temporal (janela, kernels no eixo do
+# tempo, forma de reduzir o tempo) e contém o molde do TinyTNAS (S265, NAS para
+# séries temporais em MCU): conv separável kernel 3, MaxPool depois de cada
+# bloco, canais x1,5 e Dense oculta. Os modelos do TinyTNAS no UCI-HAR têm
+# ~53 mil MACs (~0,1x a referência), por isso params_ratio começa em 0,1 e não
+# em 0,3 como nos quatro modelos do MLPerf Tiny.
+#
+# downsample_blocks vai até 3: com janela 64, o mapa termina em 8 amostras,
+# sempre maior que o maior kernel aplicado depois da redução (7).
+
+[experiment]
+name = "dse_har"
+benchmark = "human_activity"
+base_seed = 72
+profiling_samples = 10
+output_csv = "artifacts/{target}/dse_har.csv"
+output_map = "artifacts/{target}/dse_har_map.json"
+
+[hyperparameters.grid]
+# Profundidade e largura: canais do bloco i = int(canais do bloco i-1 * growth).
+conv_blocks = [2, 3, 4, 5, 6]
+base_channels = [4, 8, 12, 16, 24, 32]
+channel_growth = [1.0, 1.5, 2.0]          # 1,5 = TinyTNAS; 2,0 = referência
+
+# Kernels no eixo do tempo: bloco 1, blocos do meio e último bloco.
+kernel_first = [3, 5, 7, 9]
+kernel_mid = [3, 5, 7]
+kernel_last = [3, 5, 7]
+
+# standard = Conv (k x 1); separable = DepthwiseConv (k x 1) + Conv 1x1 (TinyTNAS).
+conv_type = ["standard", "separable"]
+
+# Redução temporal (/2) ao fim dos primeiros N blocos (o último nunca reduz).
+downsample = ["maxpool", "stride", "avgpool"]
+downsample_blocks = [0, 1, 2, 3]
+
+# Dense oculta antes do classificador (0 = nenhuma, como na referência).
+dense_units = [0, 16, 32]
+
+# Janela de entrada em amostras (a 50 Hz: 1,28 s, 2,56 s e 5,12 s).
+window_length = [64, 128, 256]
+
+# Função de ativação da rede inteira (ver comentário em cifar_10.toml).
+activation = ["relu", "relu6", "leaky_relu", "hard_swish", "sigmoid", "tanh"]
+leaky_slope = [0.1, 0.3]
+
+[hyperparameters.constraints]
+params_ratio = [0.1, 3.0]
+
+[model_specs]
+input_shape = [128, 1, 9]
+num_classes = 6
