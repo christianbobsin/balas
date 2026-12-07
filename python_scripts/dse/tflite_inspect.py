@@ -43,6 +43,22 @@ def make_interpreter(model_path: str | Path, mode: str = "builtin", num_threads:
     return interpreter
 
 
+def _batch_matmul_adjoints(model_path: str | Path) -> dict[int, tuple[bool, bool]]:
+    """(adj_x, adj_y) de cada BATCH_MATMUL do subgrafo 0, por índice do op.
+
+    O ``tf.lite.Interpreter`` não expõe as opções dos ops; lê do flatbuffer.
+    """
+    from tensorflow.lite.python import schema_py_generated as schema
+
+    model = schema.ModelT.InitFromObj(schema.Model.GetRootAsModel(Path(model_path).read_bytes(), 0))
+    codes = [max(c.builtinCode, c.deprecatedBuiltinCode) for c in model.operatorCodes]
+    result = {}
+    for index, op in enumerate(model.subgraphs[0].operators):
+        if codes[op.opcodeIndex] == schema.BuiltinOperator.BATCH_MATMUL:
+            result[index] = (bool(op.builtinOptions.adjX), bool(op.builtinOptions.adjY))
+    return result
+
+
 def inspect_tflite(model_path: str | Path) -> dict:
     """Devolve ops, params, bytes do arquivo e pico de ativação (liveness)."""
     import numpy as np
@@ -99,11 +115,18 @@ def inspect_tflite(model_path: str | Path) -> dict:
     planned = greedy_memory_plan([(_align(nbytes(t)), first[t], last[t]) for t in sorted(first)])
 
     # Dados para o modelo de overhead do TFLM.
-    from python_scripts.dse.builders._graph import lstm_arena_bytes
+    from python_scripts.dse.builders._graph import (
+        batch_matmul_arena_bytes,
+        lstm_arena_bytes,
+        tflm_planning_peak_bytes,
+    )
 
     out_channels = 0
     max_scratch = 0
+    # Pedidos de RequestScratchBufferInArena (entram no pico do planejamento).
+    num_scratch = 0
     lstm_extra = 0
+    batch_matmul_extra = 0
     for op in ops:
         name = op["op_name"]
         inputs = [int(i) for i in op["inputs"]]
@@ -115,16 +138,35 @@ def inspect_tflite(model_path: str | Path) -> dict:
                 if kh * kw > 1:
                     # im2col de 2 colunas em int16 (CMSIS-NN arm_convolve_s8).
                     max_scratch = max(max_scratch, 2 * cin * kh * kw * 2)
+                    num_scratch += 1
             elif name == "DEPTHWISE_CONV_2D":
                 _, kh, kw, cout = w_shape
                 max_scratch = max(max_scratch, cout * kh * kw * 2)
+                num_scratch += 1
+            elif name == "FULLY_CONNECTED":
+                out_shape = tensors[int(op["outputs"][0])]["shape"]
+                scales = tensors[inputs[1]]["quantization_parameters"]["scales"]
+                if len(out_shape) > 2 and w_shape[-1] % 4 == 0 and len(scales) <= 1:
+                    # Caminho conv 1x1 do CMSIS-NN com peso por tensor: pede um
+                    # scratch de multiplicador + shift por canal.
+                    max_scratch = max(max_scratch, 8 * w_shape[0])
+                    num_scratch += 1
         elif name == "AVERAGE_POOL_2D":
             cin = int(tensors[inputs[0]]["shape"][-1])
             max_scratch = max(max_scratch, cin * 4)
+            num_scratch += 1
+        elif name in ("MEAN", "SUM"):
+            # reduce_common.cc: 3 pedidos de scratch (buffer temporário, eixos).
+            num_scratch += 3
         elif name == "UNIDIRECTIONAL_SEQUENCE_LSTM":
             # Entrada 18 = estado oculto variável, forma (B, S).
             batch, state = (int(d) for d in tensors[inputs[18]]["shape"])
             lstm_extra += lstm_arena_bytes(batch, state)
+            num_scratch += 3
+        elif name == "BATCH_MATMUL":
+            adj_x, adj_y = _batch_matmul_adjoints(model_path)[int(op["index"])]
+            lhs, rhs = (tuple(int(d) for d in tensors[i]["shape"]) for i in inputs[:2])
+            batch_matmul_extra += batch_matmul_arena_bytes(lhs, rhs, adj_x, adj_y)
 
     return {
         "ops": [op["op_name"] for op in ops],
@@ -139,6 +181,12 @@ def inspect_tflite(model_path: str | Path) -> dict:
         "max_scratch_bytes": int(max_scratch),
         # Arena das LSTMs fora do grafo (estado, OpData, scratch); 0 sem LSTM.
         "lstm_extra_bytes": int(lstm_extra),
+        # Cópias transpostas dos operandos dos BATCH_MATMUL; 0 sem eles.
+        "batch_matmul_extra_bytes": int(batch_matmul_extra),
+        # Pico temporário do planejamento de memória do TFLM (tensores e scratch).
+        "planning_peak_bytes": int(
+            tflm_planning_peak_bytes(len(consumed | produced), len(first), num_scratch)
+        ),
         "input_shape": tuple(int(d) for d in tensors[model_inputs[0]]["shape"]),
         "input_elements": int(math.prod(int(d) for d in tensors[model_inputs[0]]["shape"])),
     }
@@ -147,10 +195,11 @@ def inspect_tflite(model_path: str | Path) -> dict:
 def estimate_tflm_arena(info: dict) -> int:
     """Estimativa de arena do TFLM a partir do ``inspect_tflite``.
 
-    arena = ativações planejadas (GreedyMemoryPlanner) + parâmetros persistentes por canal
-    (multiplicador e shift int32) + metadados por tensor e por op + maior
-    scratch do CMSIS-NN + arena própria das LSTMs (``lstm_arena_bytes``) +
-    margem. Calibrado com o ResNet8 de referência:
+    arena = max(ativações planejadas (GreedyMemoryPlanner) + maior scratch do
+    CMSIS-NN, pico do planejamento de memória) + parâmetros persistentes por
+    canal (multiplicador e shift int32) + metadados por tensor e por op + arena
+    própria das LSTMs (``lstm_arena_bytes``) e dos BATCH_MATMUL
+    (``batch_matmul_arena_bytes``) + margem. Calibrado com o ResNet8 de referência:
     stm32tflm = 56.832 B e ``arena_used_bytes()`` real no STM32 = 54.708 B
     (docs/010 e docs/020).
     """
@@ -163,4 +212,6 @@ def estimate_tflm_arena(info: dict) -> int:
         info["num_ops"],
         info["max_scratch_bytes"],
         info.get("lstm_extra_bytes", 0),
+        info.get("batch_matmul_extra_bytes", 0),
+        info.get("planning_peak_bytes", 0),
     )

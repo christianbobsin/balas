@@ -248,13 +248,18 @@ class TestNewWorkloads(unittest.TestCase):
     OD01_FITS = {"nxp": True, "stm32": False, "nordic": True}
 
     # -----------------------------------------------------------------------
-    # 7. Arena estimada (só a LSTM do pvf01 recebe o termo lstm_arena_bytes)
+    # 7. Arena estimada
     # -----------------------------------------------------------------------
     # pvf01: 5.168 B do grafo + 2.224 B da LSTM (S = 32, B = 1):
     #   OpData 912 + kernel sums 8 x 128 + scratch 3 x 64 + estado 32 + 64.
     # Com 5.168 B o pvf01 travava na NXP; com 10.336 B rodava (04/12/2026); com
     # os 7.392 B estimados roda, ~22,18 ms por inferência (07/12/2026).
-    EXPECTED_ARENA = {"har01": 6592, "ecg01": 10864, "vib01": 15472, "pvf01": 7392, "od01": 170880}
+    # ecg01: era 10.864 B e não alocava na NXP (o mínimo medido fica entre
+    # 12.672 e 13.312 B). Agora soma o pico do planejamento de memória do TFLM
+    # (86 tensores) e as cópias dos 4 BATCH_MATMUL (1.216 B): 14.592 B, que roda
+    # pelo fluxo normal, ~9,39 ms por inferência (07/12/2026). vib01 sobe 560 B
+    # pelo mesmo pico do planejamento (já rodava com menos; fica mais folgado).
+    EXPECTED_ARENA = {"har01": 6592, "ecg01": 14592, "vib01": 16032, "pvf01": 7392, "od01": 170880}
 
     def test_11_arena_estimate(self):
         from python_scripts.dse.builders._graph import lstm_arena_bytes
@@ -265,7 +270,40 @@ class TestNewWorkloads(unittest.TestCase):
                 tflite = self._built(model_id)
                 info = inspect_tflite(tflite)
                 self.assertEqual(info["lstm_extra_bytes"], 2224 if model_id == "pvf01" else 0)
+                self.assertEqual(info["batch_matmul_extra_bytes"], 1216 if model_id == "ecg01" else 0)
                 self.assertEqual(estimate_tensor_arena_size(str(tflite)), expected)
+
+    # -----------------------------------------------------------------------
+    # 8. ecg01: Dense por canal, fora do caminho do bug do CMSIS-NN
+    # -----------------------------------------------------------------------
+    def test_12_ecg01_dense_per_channel(self):
+        """Nenhuma FULLY_CONNECTED do ecg01 pode cair no caminho que aborta na NXP.
+
+        O caminho é: saída com mais de 2 dimensões, profundidade múltipla de 4 e
+        peso quantizado por tensor (ver ecg_classification.build_and_quantize_model).
+        """
+        interp = tf.lite.Interpreter(
+            model_path=str(self._built("ecg01")),
+            experimental_op_resolver_type=tf.lite.experimental.OpResolverType.BUILTIN_WITHOUT_DEFAULT_DELEGATES,
+        )
+        interp.allocate_tensors()
+        tensors = {t["index"]: t for t in interp.get_tensor_details()}
+        fully_connected = [op for op in interp._get_ops_details() if op["op_name"] == "FULLY_CONNECTED"]
+        self.assertEqual(len(fully_connected), 14)
+        for op in fully_connected:
+            weights = tensors[op["inputs"][1]]
+            output = tensors[op["outputs"][0]]
+            with self.subTest(weights=weights["name"]):
+                self.assertEqual(
+                    len(weights["quantization_parameters"]["scales"]), weights["shape"][0],
+                    "peso da Dense deveria ter uma escala por neurônio de saída",
+                )
+                buggy = (
+                    len(output["shape"]) > 2
+                    and weights["shape"][-1] % 4 == 0
+                    and len(weights["quantization_parameters"]["scales"]) <= 1
+                )
+                self.assertFalse(buggy)
 
     def test_10_od01_board_fit(self):
         tflite = self._built("od01")

@@ -75,4 +75,14 @@ def build_and_quantize_model(
     num_classes=DEFAULT_NUM_CLASSES,
 ) -> Path:
     model = build_keras_model(config, input_shape, num_classes)
-    return quantize_to_tflite(model, variant_name, tmp_dir)
+    # Dense quantizadas por canal (os outros builders usam por tensor, como os
+    # .tflite oficiais do MLPerf Tiny). Motivo: bug no kernel CMSIS-NN da
+    # FULLY_CONNECTED do TFLite Micro. Com saída 3-D (uma Dense por token, como
+    # as da MultiHeadAttention), profundidade múltipla de 4 e peso por tensor, o
+    # kernel faz TFLITE_DCHECK_GE(buffer_conv_1x1_idx, 4) sobre o índice de um
+    # scratch (0, 1, 2...) e aborta. A checagem está errada no tflite-micro
+    # desde o PR #2673 (set/2024) e segue no main (nov/2026); a biblioteca da
+    # NXP é compilada com os DCHECKs ligados. Com peso por canal o kernel segue
+    # outro caminho, sem a checagem. Grafo, operadores e MACs não mudam.
+    # Na FRDM-MCXN947: ~9,38 ms por inferência (07/12/2026).
+    return quantize_to_tflite(model, variant_name, tmp_dir, per_channel_dense=True)
