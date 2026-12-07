@@ -50,11 +50,12 @@ fixa esses valores.
 
 ## Validação e limitações
 
-- **Validação na placa pendente.** Até agora se sabe que 5.168 B não bastam e
-  10.336 B bastam. Falta gravar o pvf01 com os 7.392 B estimados e confirmar que
-  roda. Se não rodar, o valor real fica entre 7.392 e 10.336 B e o termo precisa
-  de ajuste. O jeito mais direto de medir é reativar no firmware o envio de
-  `get_arena_used_bytes()`, comentado em `MCXN947_Project.cpp`.
+- **Validado na FRDM-MCXN947 (07/12/2026):** o pvf01 com os 7.392 B estimados
+  rodou pelo fluxo normal (`run_continuous_experiment.py --target nxp`), com 10
+  amostras entre 22.177 e 22.180 µs (média de 22.178,5 µs). Isso confirma que a
+  estimativa basta, mas não mede a sobra. Para saber a arena exata, o jeito
+  mais direto é reativar no firmware o envio de `get_arena_used_bytes()`,
+  comentado em `MCXN947_Project.cpp`.
 - Os 912 B do `OpData` valem para a versão dos headers do TFLM da NXP. Outra
   versão da biblioteca pode mudar esse número.
 - STM32 e Nordic: o termo foi deduzido do kernel CMSIS-NN. Se essas placas

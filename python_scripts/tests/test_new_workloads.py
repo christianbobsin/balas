@@ -252,7 +252,8 @@ class TestNewWorkloads(unittest.TestCase):
     # -----------------------------------------------------------------------
     # pvf01: 5.168 B do grafo + 2.224 B da LSTM (S = 32, B = 1):
     #   OpData 912 + kernel sums 8 x 128 + scratch 3 x 64 + estado 32 + 64.
-    # Com 5.168 B o pvf01 travava na NXP; com 10.336 B rodava (04/12/2026).
+    # Com 5.168 B o pvf01 travava na NXP; com 10.336 B rodava (04/12/2026); com
+    # os 7.392 B estimados roda, ~22,18 ms por inferência (07/12/2026).
     EXPECTED_ARENA = {"har01": 6592, "ecg01": 10864, "vib01": 15472, "pvf01": 7392, "od01": 170880}
 
     def test_11_arena_estimate(self):
