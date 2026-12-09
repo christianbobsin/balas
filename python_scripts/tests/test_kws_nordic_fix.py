@@ -72,6 +72,25 @@ class ArenaFormulaAgainstNordicProbe(unittest.TestCase):
             arena = m["stm32tflm_ram"] + _align16(m["max_scratch_bytes"])
             self.assertGreaterEqual(arena, m["nordic_min_arena"], f"{name}: arena {arena} < mínimo real")
 
+    def test_scratch_planned_with_tensors_covers_fragmentation(self):
+        """kws.toml it391: o planner com os scratches dentro passa de stm32tflm + maior scratch.
+
+        Achado pela memory_sweep (5 em ~1.500 modelos, todos com LEAKY_RELU e
+        depthwise 5x5 de 128 canais): faltavam de 84 a 1.636 B na Nordic.
+        """
+        data = json.loads((PROBE_DATA.parent / "kws_planner_fragmentation.json").read_text())
+        for name, m in data.items():
+            if name.startswith("_"):
+                continue
+            with self.subTest(model=name):
+                old = m["stm32tflm_ram"] + _align16(m["max_scratch_bytes"])
+                self.assertLess(old, m["nordic_min_arena"], "a fórmula do doc 044 não bastava")
+        m = data["it000391"]
+        model = PROBE_DATA.parent / "kws_it000391_planner_fragmentation.tflite"
+        arena = m["stm32tflm_ram"] + estimator.cmsis_nn_scratch_bytes(str(model))
+        self.assertGreaterEqual(arena, m["nordic_min_arena"])
+        self.assertLess(arena - m["nordic_min_arena"], 4096, "a correção não pode inflar demais")
+
     def test_estimator_adds_scratch_to_stm32tflm(self):
         """estimate_tensor_arena_size soma o rascunho do CMSIS-NN ao 'Ram:' do stm32tflm."""
         model = REPO_ROOT / "testdata" / "sanity-model" / "model_quant.tflite"
