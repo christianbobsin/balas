@@ -361,9 +361,10 @@ def main():
                         except Exception as exc:
                             raise RuntimeError(f"{SERIAL_FAILURE}: {exc}") from exc
                         durations.append(validate_duration(dur_us))
+
+                    # Modelos C: o tempo da placa cobre timing_repeats predições.
                     if repeats > 1:
                         durations = [round(d / repeats, 3) for d in durations]
-
                     avg_us = float(np.mean(durations))
                     std_us = float(np.std(durations))
                     print(
