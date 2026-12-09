@@ -274,6 +274,19 @@ class OdlReference:
         self.b1t = dtype(1.0)
         self.b2t = dtype(1.0)
 
+    def _libm(self, fn, z):
+        """``fn`` (np.tanh, np.exp) com o arredondamento da tanhf/expf da libm do C.
+
+        Em float32, o np.tanh e o np.exp do numpy (SIMD) erram o último bit em
+        ~1/3 dos pontos; a libm quase nunca (é o valor exato arredondado). Com
+        tanh saturado e Adam, 1 ulp na ativação muda a derivada de 0 para ~1e-7,
+        e o Adam transforma isso num passo de ~lr/2: a memory_sweep achou o C a
+        até 0,54 desta referência em 64 passos, e a 5e-4 com esta versão.
+        """
+        if self.dtype == np.float32:
+            return fn(np.asarray(z, dtype=np.float64)).astype(np.float32)
+        return fn(z)
+
     def _act(self, z):
         f = self.dtype
         a = self.p["activation"]
@@ -282,8 +295,8 @@ class OdlReference:
         if a == "leaky_relu":
             return np.where(z > 0, z, z * f(self.p["leaky_slope"])).astype(f)
         if a == "tanh":
-            return np.tanh(z).astype(f)
-        return (f(1) / (f(1) + np.exp(-z))).astype(f)
+            return self._libm(np.tanh, z).astype(f)
+        return (f(1) / (f(1) + self._libm(np.exp, -z))).astype(f)
 
     def _dact(self, z, a):
         f = self.dtype
@@ -305,7 +318,7 @@ class OdlReference:
             if k < len(self.W) - 1:
                 acts.append(self._act(z))
         z = zs[-1]
-        e = np.exp(z - z.max()).astype(f)
+        e = self._libm(np.exp, (z - z.max()).astype(f)).astype(f)
         prob = (e / e.sum(dtype=f)).astype(f)
         return acts, zs, prob
 

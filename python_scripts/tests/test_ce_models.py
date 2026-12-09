@@ -332,6 +332,38 @@ class OdlMlpCModel(unittest.TestCase):
                 expected = np.array([ref.step(row[:-1], int(row[-1])) for row in x])
                 np.testing.assert_allclose(run.outputs, expected, atol=1e-5, rtol=0)
 
+    def test_reference_activations_round_like_libm(self):
+        """tanh e exp da referência = tanhf/expf da libm do C (o np.* em float32 erra o último bit)."""
+        import ctypes
+        import ctypes.util
+
+        name = ctypes.util.find_library("m")
+        if not name:
+            self.skipTest("libm não encontrada")
+        libm = ctypes.CDLL(name)
+        for fn in ("tanhf", "expf"):
+            getattr(libm, fn).restype, getattr(libm, fn).argtypes = ctypes.c_float, [ctypes.c_float]
+        p = self.builder.resolve_params(dict(SMALL_DATA, activation="tanh"))
+        ref = self.builder.OdlReference(p, [np.zeros((1, 1), np.float32)], [np.zeros(1, np.float32)])
+        z = np.linspace(-12, 12, 4001).astype(np.float32)
+        tanh_c = np.array([libm.tanhf(float(v)) for v in z], np.float32)
+        exp_c = np.array([libm.expf(float(v)) for v in z], np.float32)
+        self.assertGreater(int((np.tanh(z) != tanh_c).sum()), 0, "np.tanh float32 já bate com a libm?")
+        np.testing.assert_array_equal(ref._libm(np.tanh, z), tanh_c)
+        self.assertLessEqual(int((ref._libm(np.exp, z) != exp_c).sum()), 4)
+
+    def test_saturated_tanh_with_adam_matches_c(self):
+        """memory_sweep it1112 do ce_odl_mlp.toml: com o np.tanh, o C ficava a 0,535 da referência."""
+        cfg = {"activation": "tanh", "optimizer": "adam", "learning_rate": 0.01, "batch_size": 1,
+               "hidden_layers": 2, "hidden_units_1": 128, "hidden_units_2": 32, "weight_init": "xavier",
+               "trainable": "all", "pretrain_epochs": 20, "data_samples": 20000}
+        cm = self.builder.build_c_model(cfg, "odl_adam_tanh", self.tmp)
+        x = cm.sample_pool[:64]
+        run = c_models.run_on_host(cm, x)
+        ref = cm.reference_factory()
+        expected = np.array([ref.step(row[:-1], int(row[-1])) for row in x])
+        self.assertLess(float(np.abs(run.outputs - expected).max()), 1e-3)
+
     def test_reference_costs(self):
         cm = self.builder.build_c_model(SMALL_DATA, "odl", self.tmp)
         m = cm.metrics
