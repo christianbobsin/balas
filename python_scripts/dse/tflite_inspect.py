@@ -125,11 +125,15 @@ def inspect_tflite(model_path: str | Path) -> dict:
     max_scratch = 0
     # Pedidos de RequestScratchBufferInArena (entram no pico do planejamento).
     num_scratch = 0
+    # (tamanho, op) de cada pedido com tamanho conhecido: o GreedyMemoryPlanner
+    # planeja esses buffers junto com os tensores (ver planned_with_scratch).
+    scratch_requests = []
     lstm_extra = 0
     batch_matmul_extra = 0
-    for op in ops:
+    for op_index, op in enumerate(ops):
         name = op["op_name"]
         inputs = [int(i) for i in op["inputs"]]
+        scratch_size = 0
         if name in ("CONV_2D", "DEPTHWISE_CONV_2D", "FULLY_CONNECTED") and len(inputs) > 1:
             w_shape = [int(d) for d in tensors[inputs[1]]["shape"]]
             out_channels += w_shape[-1] if name == "DEPTHWISE_CONV_2D" else w_shape[0]
@@ -137,11 +141,11 @@ def inspect_tflite(model_path: str | Path) -> dict:
                 _, kh, kw, cin = w_shape
                 if kh * kw > 1:
                     # im2col de 2 colunas em int16 (CMSIS-NN arm_convolve_s8).
-                    max_scratch = max(max_scratch, 2 * cin * kh * kw * 2)
+                    scratch_size = 2 * cin * kh * kw * 2
                     num_scratch += 1
             elif name == "DEPTHWISE_CONV_2D":
                 _, kh, kw, cout = w_shape
-                max_scratch = max(max_scratch, cout * kh * kw * 2)
+                scratch_size = cout * kh * kw * 2
                 num_scratch += 1
             elif name == "FULLY_CONNECTED":
                 out_shape = tensors[int(op["outputs"][0])]["shape"]
@@ -149,11 +153,11 @@ def inspect_tflite(model_path: str | Path) -> dict:
                 if len(out_shape) > 2 and w_shape[-1] % 4 == 0 and len(scales) <= 1:
                     # Caminho conv 1x1 do CMSIS-NN com peso por tensor: pede um
                     # scratch de multiplicador + shift por canal.
-                    max_scratch = max(max_scratch, 8 * w_shape[0])
+                    scratch_size = 8 * w_shape[0]
                     num_scratch += 1
         elif name == "AVERAGE_POOL_2D":
             cin = int(tensors[inputs[0]]["shape"][-1])
-            max_scratch = max(max_scratch, cin * 4)
+            scratch_size = cin * 4
             num_scratch += 1
         elif name in ("MEAN", "SUM"):
             # reduce_common.cc: 3 pedidos de scratch (buffer temporário, eixos).
@@ -167,6 +171,18 @@ def inspect_tflite(model_path: str | Path) -> dict:
             adj_x, adj_y = _batch_matmul_adjoints(model_path)[int(op["index"])]
             lhs, rhs = (tuple(int(d) for d in tensors[i]["shape"]) for i in inputs[:2])
             batch_matmul_extra += batch_matmul_arena_bytes(lhs, rhs, adj_x, adj_y)
+        if scratch_size:
+            max_scratch = max(max_scratch, scratch_size)
+            scratch_requests.append((scratch_size, op_index))
+
+    # O TFLM planeja os scratches junto com os tensores (AddBuffer depois deles,
+    # vivos só no próprio op). A ordem por tamanho muda e a fragmentação pode
+    # passar do maior scratch: no kws.toml, 4 em ~900 modelos precisavam de
+    # 84 a 1.636 B além de "plano sem scratch + maior scratch" (docs/044).
+    planned_with_scratch = greedy_memory_plan(
+        [(_align(nbytes(t)), first[t], last[t]) for t in sorted(first)]
+        + [(_align(size), k, k) for size, k in scratch_requests]
+    )
 
     return {
         "ops": [op["op_name"] for op in ops],
@@ -179,6 +195,9 @@ def inspect_tflite(model_path: str | Path) -> dict:
         "num_ops": len(ops),
         "per_channel_outputs": int(out_channels),
         "max_scratch_bytes": int(max_scratch),
+        "scratch_requests": [[int(size), int(k)] for size, k in scratch_requests],
+        # High-water mark do GreedyMemoryPlanner com os scratches dentro.
+        "planned_with_scratch_bytes": int(planned_with_scratch),
         # Arena das LSTMs fora do grafo (estado, OpData, scratch); 0 sem LSTM.
         "lstm_extra_bytes": int(lstm_extra),
         # Cópias transpostas dos operandos dos BATCH_MATMUL; 0 sem eles.
@@ -205,12 +224,18 @@ def estimate_tflm_arena(info: dict) -> int:
     """
     from python_scripts.dse.builders._graph import tflm_arena_from_parts
 
+    # O scratch planejado junto com os tensores pode custar mais que o maior
+    # pedido (fragmentação do GreedyMemoryPlanner): vale o maior dos dois.
+    scratch = max(
+        info["max_scratch_bytes"],
+        info.get("planned_with_scratch_bytes", 0) - info["planned_activation_bytes"],
+    )
     return tflm_arena_from_parts(
         info["planned_activation_bytes"],
         info["per_channel_outputs"],
         info["num_tensors"],
         info["num_ops"],
-        info["max_scratch_bytes"],
+        scratch,
         info.get("lstm_extra_bytes", 0),
         info.get("batch_matmul_extra_bytes", 0),
         info.get("planning_peak_bytes", 0),

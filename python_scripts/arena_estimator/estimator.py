@@ -27,10 +27,20 @@ def cmsis_nn_scratch_bytes(model_path: str) -> int:
     31.196 B e o firmware tinha 30.208 B) e a placa parava de responder.
     Medido no QEMU (mps2/an386, mesmo TFLM e CMSIS-NN do NCS v3.4.0) com
     python_scripts/nordic_arena_probe.py; ver docs/044_kws_nordic_arena_cmsis_nn.md.
+
+    O GreedyMemoryPlanner do TFLM planeja esses buffers junto com os tensores de
+    ativação, e a fragmentação pode custar mais que o maior deles. A
+    python_scripts/memory_sweep.py achou 4 modelos em ~900 do kws.toml em que
+    "stm32tflm + maior scratch" ficava de 84 a 1.636 B abaixo da arena mínima
+    medida. Por isso a parcela é o maior entre o maior scratch e o aumento do
+    high-water mark do planner (réplica em _graph.greedy_memory_plan) quando os
+    scratches entram no plano.
     """
     from python_scripts.dse.tflite_inspect import inspect_tflite
 
-    return _align16(inspect_tflite(model_path)["max_scratch_bytes"])
+    info = inspect_tflite(model_path)
+    planner_growth = info["planned_with_scratch_bytes"] - info["planned_activation_bytes"]
+    return _align16(max(info["max_scratch_bytes"], planner_growth))
 
 
 def estimate_tensor_arena_size(model_path: str) -> int:
