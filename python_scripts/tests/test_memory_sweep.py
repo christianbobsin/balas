@@ -121,6 +121,12 @@ class OdlHostCheck(unittest.TestCase):
         self.assertEqual(ms.classify(record, 8192)[0], [])
         self.assertIn("treino_mal_condicionado_em_float32", ms.classify(record, 8192)[1])
 
+    def test_mild_amplification_is_a_warning(self):
+        # memory_sweep it1906: as referências só se afastam 5e-4, mas o C (que
+        # concordou até ali) termina a 3e-3.
+        verdict, _ = self._check(self._rows(40, 3e-3), self._rows(), self._rows(30, 5e-4))
+        self.assertTrue(verdict.startswith(ms.MAL_CONDICIONADO), verdict)
+
     def test_logic_bug_fails_even_when_ill_conditioned(self):
         # O C já erra no passo 1, quando as duas referências ainda concordam.
         verdict, _ = self._check(self._rows(1, 0.05), self._rows(), self._rows(20, 0.02))
