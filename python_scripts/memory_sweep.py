@@ -188,9 +188,10 @@ def _generate_tflite(config: dict, variant: str, iteration: int, hash_id: str) -
 C_HOST_TOLERANCE = 1e-4
 C_HOST_WARN_TOLERANCE = 1e-3
 # Treino em que duas implementações float32 corretas (somas arredondadas de
-# jeitos diferentes) já terminam a mais de C_HOST_WARN_TOLERANCE uma da outra:
-# SGD com lr 0,03, batch 1 e três camadas tanh, ou Adam com tanh saturado. Vira
-# aviso, não falha, se o C concordar enquanto as duas ainda concordam.
+# jeitos diferentes) passam a discordar além de C_HOST_TOLERANCE: o treino
+# amplifica o arredondamento (SGD com lr 0,03, batch 1 e três camadas tanh, ou
+# Adam com tanh saturado). Vira aviso, não falha, se o C concordar (até
+# C_HOST_WARN_TOLERANCE) enquanto as duas ainda concordam.
 MAL_CONDICIONADO = "mal_condicionado"
 # Passos em que as duas referências concordam, exigidos para aceitar um caso
 # mal condicionado: abaixo disso, o C quase não foi comparado.
@@ -236,8 +237,7 @@ def _c_host_check(cmodel) -> tuple[str, float]:
     c_trusted = float(c_step[:trusted].max()) if trusted else float("inf")
     detail = (f"as duas referências float32 a {float(noise.max()):.3g} entre si; nos {trusted} "
               f"primeiros passos, em que concordam, C a {c_trusted:.3g}")
-    if (noise.max() > C_HOST_WARN_TOLERANCE and trusted >= C_HOST_MIN_TRUSTED_STEPS
-            and c_trusted <= C_HOST_WARN_TOLERANCE):
+    if trusted < len(x) and trusted >= C_HOST_MIN_TRUSTED_STEPS and c_trusted <= C_HOST_WARN_TOLERANCE:
         return f"{MAL_CONDICIONADO}: erro {err:.3g}; {detail}", err
     return f"erro máximo {err:.3g} contra a referência (mesma classe: {same_class}; {detail})", err
 
