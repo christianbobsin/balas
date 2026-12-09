@@ -281,6 +281,25 @@ class RandomForestCModel(unittest.TestCase):
             self.assertEqual(est["arena_estimate"], sizes["ram"])
             self.assertGreaterEqual(est["flash_estimate"], 0.9 * sizes["flash"], "limite superior (árvores cheias)")
 
+    @unittest.skipUnless(HAS_ARM, "precisa de arm-none-eabi-g++")
+    def test_flash_bound_holds_when_trees_are_full(self):
+        """Com max_leaf_nodes limitando, os nós reais = pior caso: o limite não pode furar.
+
+        memory_sweep: 2 árvores cheias int16/majority no layout table davam 2 B a
+        mais que o estimado (padding de alinhamento dos vetores).
+        """
+        for layout, thr, voting in (("table", "int16", "majority"), ("table", "float", "proba"),
+                                    ("inline", "int16", "proba"), ("inline", "float", "majority")):
+            cfg = dict(SMALL_DATA, layout=layout, threshold_dtype=thr, voting=voting, n_estimators=2,
+                       max_depth=8, max_leaf_nodes=16, min_samples_leaf=1, bootstrap=False)
+            with self.subTest(layout=layout, thr=thr, voting=voting):
+                cm = self.builder.build_c_model(cfg, "rf", self.tmp)
+                self.assertEqual(cm.metrics["n_leaves"], 2 * 16, "as árvores deveriam estar cheias")
+                flash = c_models.arm_section_sizes(cm)["flash"]
+                est = self.builder.estimate_cost(cfg)["flash_estimate"]
+                self.assertGreaterEqual(est, flash)
+                self.assertLessEqual(est - flash, 384, "limite frouxo demais")
+
 
 @unittest.skipUnless(HAS_SKLEARN and HAS_GXX, "precisa de scikit-learn e g++")
 class OdlMlpCModel(unittest.TestCase):

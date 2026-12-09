@@ -515,15 +515,26 @@ def estimate_cost(config: dict, input_shape=None, num_classes=None) -> dict:
     thr_bytes = 2 if p["threshold_dtype"] == "int16" else 4
     leaf_bytes = 1 if p["voting"] == "majority" else 4 * p["num_classes"]
     # Flash do model.cpp (.text + .rodata + .data), calibrada com o arm-none-eabi-g++
-    # em 40 florestas do ce_random_forest.toml: table = vetores do data.h + ~340 B
-    # de código; inline = ~28 B (float) ou ~19 B (int16) de código por nó interno
-    # e ~40 B por função de árvore (prólogo, chamada).
+    # em ~900 florestas do ce_random_forest.toml (memory_sweep, com os nós reais):
+    # - o GCC do ARM alinha cada vetor estático a 4 B (2 árvores cheias de
+    #   int16/majority deixavam 2 B de padding fora da conta);
+    # - table: vetores do data.h + até 340 B de código (depende do número de
+    #   árvores) -> 360;
+    # - inline: até ~28,1 B (float) e ~18,6 B (int16) por nó interno (imediatos e
+    #   desvios maiores nas florestas grandes) -> 30 e 20, mais ~40 B por função
+    #   de árvore e uma base de 220 B (árvore de 3 nós int16/proba: 6 B de
+    #   folga com 200).
+    def a4(n: int) -> int:
+        return (int(n) + 3) // 4 * 4
+
+    leaves_table = a4(n_leaves * leaf_bytes)
     if p["layout"] == "table":
         idx_bytes = 2 if max(internal, n_leaves) + 1 < 32767 else 4
         feat_bytes = 1 if p["num_features"] < 256 else 2
-        flash = 340 + internal * (feat_bytes + thr_bytes + 2 * idx_bytes) + n_leaves * leaf_bytes + 2 * trees
+        flash = (360 + a4(internal * feat_bytes) + a4(internal * thr_bytes)
+                 + 2 * a4(internal * idx_bytes) + leaves_table + a4(trees * idx_bytes))
     else:
-        flash = 200 + 40 * trees + internal * (19 if thr_bytes == 2 else 28) + n_leaves * leaf_bytes
+        flash = 220 + 40 * trees + internal * (20 if thr_bytes == 2 else 30) + leaves_table
     return {
         "params": int(nodes),
         "macs": 0,
