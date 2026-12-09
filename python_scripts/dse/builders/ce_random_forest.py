@@ -509,13 +509,31 @@ def estimate_cost(config: dict, input_shape=None, num_classes=None) -> dict:
     leaves = min(leaves_cap, max(1, samples // max(1, p["min_samples_leaf"])))
     if p["max_leaf_nodes"]:
         leaves = min(leaves, p["max_leaf_nodes"])
-    nodes = p["n_estimators"] * (2 * leaves - 1)
+    trees = p["n_estimators"]
+    nodes = trees * (2 * leaves - 1)
+    internal, n_leaves = trees * (leaves - 1), trees * leaves
+    thr_bytes = 2 if p["threshold_dtype"] == "int16" else 4
+    leaf_bytes = 1 if p["voting"] == "majority" else 4 * p["num_classes"]
+    # Flash do model.cpp (.text + .rodata + .data), calibrada com o arm-none-eabi-g++
+    # em 40 florestas do ce_random_forest.toml: table = vetores do data.h + ~340 B
+    # de código; inline = ~28 B (float) ou ~19 B (int16) de código por nó interno
+    # e ~40 B por função de árvore (prólogo, chamada).
+    if p["layout"] == "table":
+        idx_bytes = 2 if max(internal, n_leaves) + 1 < 32767 else 4
+        feat_bytes = 1 if p["num_features"] < 256 else 2
+        flash = 340 + internal * (feat_bytes + thr_bytes + 2 * idx_bytes) + n_leaves * leaf_bytes + 2 * trees
+    else:
+        flash = 200 + 40 * trees + internal * (19 if thr_bytes == 2 else 28) + n_leaves * leaf_bytes
     return {
         "params": int(nodes),
         "macs": 0,
-        "comparisons": int(p["n_estimators"] * depth),
+        "comparisons": int(trees * depth),
         "peak_activation_bytes": int(4 * (p["num_features"] + p["num_classes"])),
         "ops": ["RANDOM_FOREST"],
+        # Limite superior (árvores cheias) da flash do modelo C.
+        "flash_estimate": int(flash),
+        # RAM do modelo C (.data + .bss): g_input, g_features e g_output.
+        "arena_estimate": int(4 * p["num_features"] + thr_bytes * p["num_features"] + 4 * p["num_classes"]),
     }
 
 

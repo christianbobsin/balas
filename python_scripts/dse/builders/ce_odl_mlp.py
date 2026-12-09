@@ -235,11 +235,18 @@ def estimate_cost(config: dict, input_shape=None, num_classes=None) -> dict:
     p = resolve_params(config, input_shape, num_classes)
     shapes = layer_shapes(p)
     mem = memory_breakdown(p)
+    params = int(sum(i * o + o for i, o in shapes))
     return {
-        "params": int(sum(i * o + o for i, o in shapes)),
+        "params": params,
         "macs": int(macs_per_update(p)["total"]),
         "peak_activation_bytes": int(mem["total_ram"]),
         "ops": ["ODL_DENSE"] * len(shapes),
+        # Flash do model.cpp: pesos float32 (treináveis em .data, congelados em
+        # .rodata) + código; o código ficou entre 440 e 2.316 B em 40 modelos do
+        # ce_odl_mlp.toml (arm-none-eabi-g++), abaixo de 600 + 450 por camada treinável.
+        "flash_estimate": 4 * params + 600 + 450 * sum(trainable_mask(p)),
+        # RAM do modelo C (.data + .bss); igual à do arm-none-eabi-g++.
+        "arena_estimate": int(mem["total_ram"]),
     }
 
 

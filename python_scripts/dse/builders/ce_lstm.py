@@ -3,7 +3,12 @@ from pathlib import Path
 
 os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
 
-from python_scripts.dse.builders._graph import quantize_to_tflite
+from python_scripts.dse.builders._graph import (
+    lstm_arena_bytes,
+    quantize_to_tflite,
+    tflm_arena_from_parts,
+    tflm_planning_peak_bytes,
+)
 
 
 # Builder ce_lstm — LSTM para séries temporais (suíte estendida, item E5).
@@ -190,12 +195,25 @@ def estimate_cost(config: dict, input_shape=None, num_classes=None) -> dict:
     params += vec * p["horizon"] + p["horizon"]
     macs += vec * p["horizon"]
     ops.append("FULLY_CONNECTED")
+    # Arena do TFLM com as mesmas partes que o tflite_inspect lê do .tflite
+    # (estimate_tflm_arena): a 1ª LSTM tem entrada, 8 pesos, 4 bias, 2 estados e
+    # saída (16 tensores), as seguintes 15; STRIDED_SLICE 4; cada FC 3; cada
+    # ativação fora do FC 1. O planner de uma cadeia usa o pico (entrada + saída).
+    n_lstm = len(p["units"])
+    n_fc = 1 + (p["head_units"] > 0)
+    tensors = 1 + 15 * n_lstm + 4 + 3 * n_fc + (len(ops) - n_lstm - 1 - n_fc)
+    arena = tflm_arena_from_parts(
+        peak, p["head_units"] + p["horizon"], tensors, len(ops), 0,
+        lstm_extra=sum(lstm_arena_bytes(1, units) for units in p["units"]),
+        planning_peak=tflm_planning_peak_bytes(tensors, len(ops) + 1, 3 * n_lstm),
+    )
     return {
         "params": int(params),
         "macs": int(macs),
         "peak_activation_bytes": int(peak),
         "ops": ops,
         "output_channels": int(sum(p["units"]) + p["head_units"] + p["horizon"]),
+        "arena_estimate": int(arena),
     }
 
 

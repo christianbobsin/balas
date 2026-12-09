@@ -119,7 +119,8 @@ def analyze(toml_path, samples=20000, exact=None, seed=0, boards=None) -> dict:
         params.append(cost["params"])
         macs.append(cost["macs"])
         peaks.append(cost["peak_activation_bytes"])
-        flash = estimate_tflite_bytes(cost)
+        # Modelos C (ce_random_forest, ce_odl_mlp) trazem a própria estimativa.
+        flash = cost.get("flash_estimate") or estimate_tflite_bytes(cost)
         ok = {t: fits(b, flash, cost["arena_estimate"])["fits"]
               for t, b in boards.items()}
         for t, v in ok.items():
@@ -133,7 +134,9 @@ def analyze(toml_path, samples=20000, exact=None, seed=0, boards=None) -> dict:
 
     frac = in_band / evaluated if evaluated else 0.0
     half_width = 0.0 if exact or not evaluated else 1.96 * math.sqrt(frac * (1 - frac) / evaluated)
-    ratio = lambda xs, metric: {k: round(v / reference[metric], 3) for k, v in _percentiles(xs).items()}
+    # Sem MACs (ce_random_forest) a razão não existe.
+    ratio = lambda xs, metric: ({k: round(v / reference[metric], 3) for k, v in _percentiles(xs).items()}
+                                if reference[metric] else None)
 
     return {
         "toml": str(toml_path),
