@@ -16,6 +16,7 @@ from python_scripts.mac_calculator.mac_calculator import count_macs
 from python_scripts.profiler.profiler import send_array_and_get_int
 
 # Imports do pacote modular DSE
+from python_scripts.dse import c_models
 from python_scripts.dse.boards import BOARDS, fit_failure_reason, float_fallback
 from python_scripts.dse.builders import get_builder_module, validate_grid
 from python_scripts.dse.checkpoint import CheckpointManager
@@ -51,6 +52,53 @@ def make_profiling_samples(n_elements: int, count: int, seed: int) -> list[np.nd
     """
     rng = np.random.default_rng(seed)
     return [rng.uniform(0.0, 1.0, size=(n_elements,)).astype(np.float32) for _ in range(count)]
+
+
+def make_c_profiling_samples(cmodel, count: int, seed: int) -> list[np.ndarray]:
+    """Amostras para modelos C: linhas reais do conjunto do builder (teste/fluxo).
+
+    A latência de uma árvore depende do caminho que a entrada percorre e o
+    ODL precisa de rótulo válido: ruído uniforme não serviria.
+    """
+    pool = cmodel.sample_pool
+    if pool is None or len(pool) == 0:
+        return make_profiling_samples(cmodel.n_inputs, count, seed)
+    rng = np.random.default_rng(seed)
+    if cmodel.builder == "ce_odl_mlp":
+        # O treino é sequencial: manda o fluxo na ordem, a partir de um ponto sorteado.
+        start = int(rng.integers(0, max(1, len(pool) - count)))
+        rows = [pool[(start + i) % len(pool)] for i in range(count)]
+    else:
+        rows = [pool[i] for i in rng.choice(len(pool), size=count, replace=count > len(pool))]
+    return [np.asarray(r, dtype=np.float32) for r in rows]
+
+
+def build_c_model_step(builder_module, config, variant_name, tmp_dir, dse_cfg):
+    """PASSO A/B para modelos C: gera o código, mede flash/RAM com o arm-none-eabi-gcc.
+
+    Devolve (cmodel, info, arena, macs) no mesmo formato do caminho TFLite:
+    ``arena`` é a RAM estática do modelo (.data + .bss) e ``info['tflite_bytes']``
+    a flash dele (.text + .rodata + .data), que o filtro does_not_fit compara
+    com as mesmas folgas da placa.
+    """
+    cmodel = builder_module.build_c_model(
+        config, variant_name, tmp_dir,
+        input_shape=dse_cfg["input_shape"], num_classes=dse_cfg.get("num_classes"),
+    )
+    sizes = c_models.arm_section_sizes(cmodel)
+    if sizes is None:
+        raise RuntimeError(
+            "nenhum GCC para Cortex-M encontrado para medir a flash/RAM do modelo C "
+            "(arm-none-eabi-g++ no PATH, toolchain do NCS em ~/ncs/toolchains ou MCUXpresso); "
+            "defina BALAS_ARM_GXX com o caminho do g++"
+        )
+    info = {
+        "params": cmodel.metrics.get("params"),
+        "tflite_bytes": int(sizes["flash"]),
+        "input_elements": cmodel.n_inputs,
+        "ops": [cmodel.builder],
+    }
+    return cmodel, info, int(sizes["ram"]), cmodel.metrics.get("macs"), sizes
 
 
 def validate_duration(value: int) -> int:
@@ -122,8 +170,6 @@ def main():
 
     # 2. Instancia o adaptador de hardware
     hardware = HardwareAdapter(target=args.target)
-    if not args.dry_run:
-        hardware.check_supported()
 
     # 3. Carrega as configurações do TOML (com precedência para --serial-device da CLI)
     dse_cfg = load_dse_config(
@@ -139,6 +185,9 @@ def main():
     # 5. Resolve o gerador de modelos (builder) dinamicamente
     benchmark_name = args.benchmark or dse_cfg.get("benchmark", "cifar_ten")
     builder_module = get_builder_module(benchmark_name)
+    model_format = getattr(builder_module, "MODEL_FORMAT", "tflite")
+    if not args.dry_run:
+        hardware.check_supported(model_format)
 
     # 5.1 Confere se o grid do TOML bate com as chaves que o builder entende
     for grid_warning in validate_grid(builder_module, dse_cfg["grid"]):
@@ -204,24 +253,33 @@ def main():
             macs = None
             durations = None
             info = None
-            activation = str(config.get("activation") or "relu")
-            fallback = float_fallback(dse_cfg["target"], activation, hardware.stm32_backend)
+            is_c_model = model_format == c_models.MODEL_FORMAT
+            cmodel = None
+            c_sizes = None
+            activation = str(config.get("activation") or ("" if is_c_model else "relu"))
+            fallback = False if is_c_model else float_fallback(dse_cfg["target"], activation, hardware.stm32_backend)
 
             try:
                 # PASSO A: Constrói e quantiza o modelo .tflite via builder dinâmico
+                # (ou, nos builders ce_ de modelo C, gera o código C++ do MyModel)
                 try:
-                    tflite_path = builder_module.build_and_quantize_model(
-                        config,
-                        variant_name,
-                        tmp_dir,
-                        input_shape=dse_cfg["input_shape"],
-                        num_classes=dse_cfg.get("num_classes"),
-                    )
+                    if is_c_model:
+                        cmodel, info, estimated_arena, macs, c_sizes = build_c_model_step(
+                            builder_module, config, variant_name, tmp_dir, dse_cfg
+                        )
+                    else:
+                        tflite_path = builder_module.build_and_quantize_model(
+                            config,
+                            variant_name,
+                            tmp_dir,
+                            input_shape=dse_cfg["input_shape"],
+                            num_classes=dse_cfg.get("num_classes"),
+                        )
 
-                    # PASSO B: Estima Arena de RAM, calcula MACs e inspeciona o .tflite
-                    info = inspect_tflite(tflite_path)
-                    estimated_arena = estimate_tensor_arena_size(str(tflite_path))
-                    macs = count_macs(str(tflite_path))
+                        # PASSO B: Estima Arena de RAM, calcula MACs e inspeciona o .tflite
+                        info = inspect_tflite(tflite_path)
+                        estimated_arena = estimate_tensor_arena_size(str(tflite_path))
+                        macs = count_macs(str(tflite_path))
                 except Exception as exc:
                     raise RuntimeError(f"{BUILD_FAILURE}: {exc}") from exc
 
@@ -232,11 +290,27 @@ def main():
                     if reason:
                         raise RuntimeError(f"{DOES_NOT_FIT}: {reason}")
 
-                samples = make_profiling_samples(
-                    info["input_elements"], dse_cfg["profiling_samples"], seed
-                )
+                if is_c_model:
+                    samples = make_c_profiling_samples(cmodel, dse_cfg["profiling_samples"], seed)
+                else:
+                    samples = make_profiling_samples(
+                        info["input_elements"], dse_cfg["profiling_samples"], seed
+                    )
+                # Modelos C repetem a predição no invoke() (timer da Nordic tem ~30 us).
+                repeats = cmodel.timing_repeats if is_c_model else 1
 
-                if args.dry_run:
+                if args.dry_run and is_c_model:
+                    # PASSO C & D (DRY-RUN, modelo C): compila o mesmo C++ com o g++
+                    # do PC e roda as amostras pelo harness (c_models.run_on_host).
+                    run = c_models.run_on_host(cmodel, np.stack(samples))
+                    durations = [round(float(ns) / 1000.0 / repeats, 3) for ns in run.invoke_ns]
+                    avg_us = float(np.mean(durations))
+                    std_us = float(np.std(durations))
+                    print(
+                        f"   🧪 [DRY-RUN] Sucesso no PC (modelo C)! RAM: {estimated_arena} B | "
+                        f"Flash: {info['tflite_bytes']} B | Host CPU: {avg_us:.3f} µs (±{std_us:.3f} µs)"
+                    )
+                elif args.dry_run:
                     # PASSO C & D (DRY-RUN): Executa inferência local no PC via TFLite Interpreter
                     from python_scripts.dse.tflite_inspect import make_interpreter
 
@@ -269,7 +343,10 @@ def main():
                     )
                 else:
                     # PASSO C: Atualiza C++, Compila e faz Deploy
-                    hardware.generate_code(str(tflite_path), estimated_arena)
+                    if is_c_model:
+                        hardware.generate_c_code(cmodel)
+                    else:
+                        hardware.generate_code(str(tflite_path), estimated_arena)
                     hardware.compile()
                     hardware.deploy()
 
@@ -284,6 +361,8 @@ def main():
                         except Exception as exc:
                             raise RuntimeError(f"{SERIAL_FAILURE}: {exc}") from exc
                         durations.append(validate_duration(dur_us))
+                    if repeats > 1:
+                        durations = [round(d / repeats, 3) for d in durations]
 
                     avg_us = float(np.mean(durations))
                     std_us = float(np.std(durations))
@@ -317,6 +396,16 @@ def main():
                     ),
                     "sample_attempt": sample.attempt,
                     "ops": info["ops"] if info else None,
+                    **(
+                        {
+                            "model_format": c_models.MODEL_FORMAT,
+                            "c_model_metrics": cmodel.metrics,
+                            "c_model_sections": c_sizes,
+                            "timing_repeats": cmodel.timing_repeats,
+                        }
+                        if cmodel is not None
+                        else {}
+                    ),
                 },
             )
 

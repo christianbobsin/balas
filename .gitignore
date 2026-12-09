@@ -50,3 +50,14 @@ cpp-project/npu-placas/
 **/graphify-out/.graphify_incremental.json
 **/graphify-out/.vocab.txt
 external/eiq-neutron/neutron-compiler
+
+# Modelos C gerados pelo DSE dos builders ce_ (python_scripts/dse/c_models.py)
+cpp-project/nrf52840-tflite-test/CModel/*
+!cpp-project/nrf52840-tflite-test/CModel/README.md
+cpp-project/stm32-tflite-test/Core/CModel/*
+!cpp-project/stm32-tflite-test/Core/CModel/README.md
+cpp-project/tflite-test/model/c_model_data.h
+# TON_IoT (ver ~/Desktop/bolsa-embarcados/guia-download-ton-iot.md)
+datasets/ton_iot/
+# nrfutil local (NRFUTIL_BIN=external/nordic/nrfutil)
+external/nordic/

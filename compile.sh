@@ -29,7 +29,14 @@ env_error() {
     exit "$ENV_ERROR_EXIT"
 }
 
+# BALAS_MODEL_KIND=c: modelo C de um builder ce_ (python_scripts/dse/c_models.py),
+# gravado em CModel/ (Nordic), Core/CModel/ (STM32) ou model/ (NXP), sem TFLM.
+BALAS_MODEL_KIND="${BALAS_MODEL_KIND:-tflm}"
+
 if [[ "$BALAS_TARGET" == "stm32" ]]; then
+    if [[ "$BALAS_MODEL_KIND" == "c" ]]; then
+        BALAS_STM32_MODEL_BACKEND=c
+    fi
     STM32_PROJECT_DIR="${STM32_PROJECT_DIR:-$REPO_ROOT/cpp-project/stm32-tflite-test}"
     STM32_BUILD_DIR="${STM32_BUILD_DIR:-$STM32_PROJECT_DIR/build}"
     STM32_CMAKE_TOOLCHAIN_FILE="${STM32_CMAKE_TOOLCHAIN_FILE:-$STM32_PROJECT_DIR/cmake/arm-none-eabi-gcc.cmake}"
@@ -93,7 +100,12 @@ if [[ "$BALAS_TARGET" == "nordic" ]]; then
         "-DBALAS_NORDIC_ENABLE_MODEL=$BALAS_NORDIC_ENABLE_MODEL"
         "-DCMAKE_BUILD_TYPE=$BUILD_CONFIG"
     )
-    if [[ "$BALAS_NORDIC_ENABLE_MODEL" == "ON" || "$BALAS_NORDIC_ENABLE_MODEL" == "1" || "$BALAS_NORDIC_ENABLE_MODEL" == "true" ]]; then
+    if [[ ( "$BALAS_NORDIC_ENABLE_MODEL" == "ON" || "$BALAS_NORDIC_ENABLE_MODEL" == "1" || "$BALAS_NORDIC_ENABLE_MODEL" == "true" ) && "$BALAS_MODEL_KIND" == "c" ]]; then
+        nordic_cmake_args+=(
+            "-DBALAS_NORDIC_MODEL_KIND=c"
+            "-DEXTRA_CONF_FILE=$NORDIC_PROJECT_DIR/c_model.conf"
+        )
+    elif [[ "$BALAS_NORDIC_ENABLE_MODEL" == "ON" || "$BALAS_NORDIC_ENABLE_MODEL" == "1" || "$BALAS_NORDIC_ENABLE_MODEL" == "true" ]]; then
         if [[ ! -f "$NORDIC_TFLM_MODULE_DIR/zephyr/module.yml" ]]; then
             env_error "TensorFlow Lite Micro Zephyr module not found: $NORDIC_TFLM_MODULE_DIR" \
                 "Install the module revision documented in docs/024_port-nrf52840-dk.md" \

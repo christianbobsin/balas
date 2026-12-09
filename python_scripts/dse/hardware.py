@@ -7,6 +7,8 @@ from python_scripts.code_generator.generator import (
     generate_stm32_tflm_code,
 )
 from python_scripts.deployer.deployer import compile_cpp_project, deploy_to_mcu
+from python_scripts.dse.c_models import MODEL_FORMAT as C_MODEL_FORMAT
+from python_scripts.dse.c_models import write_board_sources
 
 # Atraso pós-deploy por placa (mesmos defaults do automator.py).
 _POST_DEPLOY_DELAY_ENV = {
@@ -26,9 +28,11 @@ class HardwareAdapter:
             # Igual ao automator.py: sem isso o compile.sh gera o firmware de eco.
             os.environ.setdefault("BALAS_NORDIC_ENABLE_MODEL", "ON")
 
-    def check_supported(self) -> None:
+    def check_supported(self, model_format: str = "tflite") -> None:
         """Falha cedo em combinações que mediriam o modelo errado."""
-        if self.target == "stm32" and self.stm32_backend == "stedgeai":
+        # Modelos C (ce_random_forest, ce_odl_mlp) não usam TFLM nem ST Edge AI:
+        # o compile.sh troca o backend da STM32 para "c" sozinho.
+        if model_format != C_MODEL_FORMAT and self.target == "stm32" and self.stm32_backend == "stedgeai":
             raise RuntimeError(
                 "setup_failure: o backend stedgeai da STM32 usa o código pré-gerado em "
                 "cpp-project/stm32-tflite-test/Core/Generated/EdgeAI e o loop de DSE não o "
@@ -44,8 +48,15 @@ class HardwareAdapter:
                 "firmware de eco, sem modelo."
             )
 
+    def generate_c_code(self, cmodel) -> None:
+        """Grava um modelo C (c_models.CModel) na pasta da placa e liga o build em modo C."""
+        write_board_sources(cmodel, self.target)
+        # Lido pelo compile.sh: Nordic e STM32 compilam CModel/ no lugar do TFLM.
+        os.environ["BALAS_MODEL_KIND"] = "c"
+
     def generate_code(self, model_path: str, estimated_arena_bytes: int) -> None:
         """Invoca o gerador C++ adequado ao target selecionado."""
+        os.environ["BALAS_MODEL_KIND"] = "tflm"
         if self.target == "stm32":
             generate_stm32_tflm_code(model_path, estimated_arena_bytes)
         elif self.target == "nordic":

@@ -119,6 +119,11 @@ if(BALAS_STM32_ENABLE_MODEL)
         target_link_libraries(${TARGET_NAME} PRIVATE
             ${TFLM_STM32_LIB}
         )
+    elseif(BALAS_STM32_MODEL_BACKEND STREQUAL "c")
+        # Modelos C dos builders ce_ (python_scripts/dse/c_models.py), sem TFLM.
+        # Core/CModel antes de Core/Model: o model.h do modelo C ganha.
+        target_sources(${TARGET_NAME} PRIVATE Core/CModel/model.cpp)
+        target_include_directories(${TARGET_NAME} BEFORE PRIVATE Core/CModel)
     else()
         message(FATAL_ERROR "Unsupported BALAS_STM32_MODEL_BACKEND=${BALAS_STM32_MODEL_BACKEND}")
     endif()
