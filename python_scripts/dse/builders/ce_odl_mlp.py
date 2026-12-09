@@ -261,9 +261,12 @@ class OdlReference:
                  accumulate=None):
         self.p = p
         self.dtype = dtype
-        # accumulate=np.float64: produtos matriz-vetor somados em float64 e
-        # arredondados para dtype. É outra implementação float32 válida, que só
-        # muda a ordem/arredondamento das somas (como o C, que soma em sequência).
+        # accumulate="sequential": soma na ordem do C gerado (float32, um termo
+        # por vez, o bias primeiro). Com o C compilado com -ffp-contract=off, dá
+        # o mesmo resultado (bit a bit ou a ~1e-7), até em treino caótico, em que
+        # a numpy (somas em blocos) termina longe do C.
+        if accumulate not in (None, "sequential"):
+            raise ValueError(f"accumulate deve ser None ou 'sequential'; recebido {accumulate!r}")
         self.accumulate = accumulate
         self.W = [w.astype(dtype).copy() for w in weights]
         self.b = [b.astype(dtype).copy() for b in biases]
@@ -314,22 +317,36 @@ class OdlReference:
             return (f(1) - a * a).astype(f)
         return (a * (f(1) - a)).astype(f)
 
-    def _matvec(self, A, v):
-        if self.accumulate is None:
-            return A @ v
-        return (A.astype(self.accumulate) @ v.astype(self.accumulate)).astype(self.dtype)
+    def _matvec(self, A, v, bias=None):
+        """A @ v (+ bias), com a ordem de soma de self.accumulate."""
+        f = self.dtype
+        if self.accumulate == "sequential":
+            acc = np.zeros(A.shape[0], dtype=f) if bias is None else bias.astype(f).copy()
+            for j in range(A.shape[1]):
+                acc = (acc + (A[:, j] * v[j]).astype(f)).astype(f)
+            return acc
+        out = A @ v
+        return out if bias is None else (out + bias).astype(f)
+
+    def _sum(self, v):
+        if self.accumulate == "sequential":
+            acc = self.dtype(0)
+            for value in v:
+                acc = self.dtype(acc + value)
+            return acc
+        return v.sum(dtype=self.dtype)
 
     def forward(self, x):
         f = self.dtype
         acts, zs = [np.asarray(x, dtype=f)], []
         for k, (W, b) in enumerate(zip(self.W, self.b)):
-            z = (self._matvec(W, acts[-1]) + b).astype(f)
+            z = self._matvec(W, acts[-1], b)
             zs.append(z)
             if k < len(self.W) - 1:
                 acts.append(self._act(z))
         z = zs[-1]
         e = self._libm(np.exp, (z - z.max()).astype(f)).astype(f)
-        prob = (e / e.sum(dtype=f)).astype(f)
+        prob = (e / self._sum(e)).astype(f)
         return acts, zs, prob
 
     def predict(self, x):
@@ -346,7 +363,7 @@ class OdlReference:
         else:
             n = f(len(prob))
             g = (f(2) * (prob - target) / n).astype(f)
-            delta = (prob * (g - (prob * g).sum(dtype=f))).astype(f)
+            delta = (prob * (g - self._sum((prob * g).astype(f)))).astype(f)
         first = self.mask.index(True)
         for k in range(len(self.W) - 1, first - 1, -1):
             if self.mask[k]:
@@ -713,9 +730,8 @@ def build_c_model(config: dict, variant_name: str, tmp_dir: Path, input_shape=No
         metrics=metrics,
         sample_pool=pool.astype(np.float32),
     )
-    # accumulate=np.float64 dá outra implementação float32 da mesma conta (somas
-    # arredondadas de outro jeito): a memory_sweep usa para separar erro de
-    # lógica de mau condicionamento do treino em float32.
+    # accumulate="sequential" soma na ordem do C: a memory_sweep compara o C com
+    # ela, e a numpy só diz se o treino amplifica o arredondamento.
     cmodel.reference_factory = lambda dtype=np.float32, accumulate=None: OdlReference(
         p, weights, biases, dtype=dtype, accumulate=accumulate)
     return cmodel

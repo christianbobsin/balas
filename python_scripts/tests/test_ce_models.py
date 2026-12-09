@@ -364,6 +364,30 @@ class OdlMlpCModel(unittest.TestCase):
         expected = np.array([ref.step(row[:-1], int(row[-1])) for row in x])
         self.assertLess(float(np.abs(run.outputs - expected).max()), 1e-3)
 
+    def test_c_matches_the_c_order_reference_in_chaotic_training(self):
+        """memory_sweep it2605: Adam com lr 0,03 e batch 1 amplifica o arredondamento.
+
+        A referência numpy termina a ~0,16 do C; a que soma na ordem do C bate
+        bit a bit (o run_on_host compila com -ffp-contract=off).
+        """
+        cfg = {"activation": "leaky_relu", "optimizer": "adam", "learning_rate": 0.03, "batch_size": 1,
+               "hidden_layers": 2, "hidden_units_1": 8, "hidden_units_2": 64, "weight_init": "xavier",
+               "trainable": "all", "pretrain_epochs": 20, "data_samples": 20000}
+        cm = self.builder.build_c_model(cfg, "odl_adam_lr03", self.tmp)
+        x = cm.sample_pool[:64]
+        run = c_models.run_on_host(cm, x)
+        in_order = cm.reference_factory(np.float32, "sequential")
+        expected = np.array([in_order.step(row[:-1], int(row[-1])) for row in x])
+        self.assertLess(float(np.abs(run.outputs - expected).max()), 1e-6)
+
+    def test_c_order_reference_matches_numpy_when_well_conditioned(self):
+        cm = self.builder.build_c_model(SMALL_DATA, "odl_order", self.tmp)
+        x = cm.sample_pool[:32]
+        numpy_ref, in_order = cm.reference_factory(), cm.reference_factory(np.float32, "sequential")
+        a = np.array([numpy_ref.step(row[:-1], int(row[-1])) for row in x])
+        b = np.array([in_order.step(row[:-1], int(row[-1])) for row in x])
+        self.assertLess(float(np.abs(a - b).max()), 1e-5)
+
     def test_reference_costs(self):
         cm = self.builder.build_c_model(SMALL_DATA, "odl", self.tmp)
         m = cm.metrics
