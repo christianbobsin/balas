@@ -187,7 +187,8 @@ def _generate_tflite(config: dict, variant: str, iteration: int, hash_id: str) -
 # lógica dá ordens de grandeza acima.
 C_HOST_TOLERANCE = 1e-4
 C_HOST_WARN_TOLERANCE = 1e-3
-# Contra a referência que soma na ordem do C: ~30x o maior erro visto.
+# Contra a referência que soma na ordem do C: sem a libm do C ela chegou a
+# 3e-5 (it3914); com a libm, 0. A folga cobre um PC sem a libm via ctypes.
 C_HOST_ORDER_TOLERANCE = 1e-5
 # Treino que amplifica o arredondamento (SGD com lr 0,03, batch 1 e três camadas
 # tanh; Adam com lr alto ou tanh saturado): o C bate com a referência que soma
@@ -215,8 +216,8 @@ def _c_host_check(cmodel) -> tuple[str, float]:
         return "ok", 0.0
     # O C soma em sequência (float32, um termo por vez, o bias primeiro); a
     # numpy, em blocos. A referência "sequential" faz a mesma conta na ordem do
-    # C e, com -ffp-contract=off, fica a no máximo ~3e-7 dele (324 modelos,
-    # 222 bit a bit), até em treino caótico. Se o C não bate com ela, é erro de
+    # C, com a tanhf/expf da libm do PC, e, com -ffp-contract=off, bate com ele
+    # bit a bit, até em treino caótico. Se o C não bate com ela, é erro de
     # lógica; se bate, a diferença para a numpy é arredondamento amplificado.
     same_order = cmodel.reference_factory(np.float32, "sequential")
     in_order = np.array([same_order.step(row[:-1], int(row[-1])) for row in x])

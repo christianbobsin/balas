@@ -127,9 +127,11 @@ modelos gerados que ainda não foram medidos vão direto para a sonda.
   `sonda_no_output` ou travavam o lote até o timeout.
 - **ODL:** o C soma em sequência (float32, um termo por vez, o bias primeiro) e
   o numpy, em blocos. A checagem compara o C com uma referência que faz a mesma
-  conta na ordem de soma do C (`accumulate="sequential"`). Como o `run_on_host`
-  compila com `-ffp-contract=off`, o C fica a no máximo 3e-7 dela (324 modelos
-  da varredura, 222 bit a bit), até em treino caótico. Acima de 1e-5, é falha.
+  conta na ordem de soma do C (`accumulate="sequential"`), com a `tanhf`/`expf`
+  da libm do PC (ctypes). Como o `run_on_host` compila com `-ffp-contract=off`,
+  o C bate com ela bit a bit, até em treino caótico. Sem a libm do C, 1 ulp de
+  diferença numa `expf` chegou a 3e-5 em 18 passos (it3914). Acima de 1e-5, é
+  falha.
   A referência numpy só classifica: até 1e-4 é `ok`; até 1e-3 com a mesma
   classe, aviso de arredondamento; acima, aviso
   `treino_mal_condicionado_em_float32`.
