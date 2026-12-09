@@ -254,6 +254,34 @@ def estimate_cost(config: dict, input_shape=None, num_classes=None) -> dict:
 # ---------------------------------------------------------------------------
 # Referência em Python (mesma conta do C, em float32)
 # ---------------------------------------------------------------------------
+_HOST_LIBM: dict = {}
+
+
+def _host_libm_float32(fn):
+    """tanhf/expf da libm do PC (a do C do run_on_host), vetorizadas, ou None.
+
+    A tanh/exp em float64 arredondada para float32 é o valor correto, mas a libm
+    erra o último bit em raros pontos. Num treino que amplifica o arredondamento,
+    1 ulp vira 3e-5 em 18 passos (memory_sweep it3914); com a libm do C, a
+    referência "sequential" bate com ele bit a bit.
+    """
+    name = {np.tanh: "tanhf", np.exp: "expf"}.get(fn)
+    if name is None:
+        return None
+    if name not in _HOST_LIBM:
+        import ctypes
+        import ctypes.util
+
+        try:
+            lib = ctypes.CDLL(ctypes.util.find_library("m") or "libm.so.6")
+            c_fn = getattr(lib, name)
+            c_fn.restype, c_fn.argtypes = ctypes.c_float, [ctypes.c_float]
+            _HOST_LIBM[name] = np.vectorize(lambda v: c_fn(float(v)), otypes=[np.float32])
+        except (OSError, AttributeError):
+            _HOST_LIBM[name] = None
+    return _HOST_LIBM[name]
+
+
 class OdlReference:
     """MLP com o mesmo forward, backward e otimizador do C gerado."""
 
@@ -262,9 +290,9 @@ class OdlReference:
         self.p = p
         self.dtype = dtype
         # accumulate="sequential": soma na ordem do C gerado (float32, um termo
-        # por vez, o bias primeiro). Com o C compilado com -ffp-contract=off, dá
-        # o mesmo resultado (bit a bit ou a ~1e-7), até em treino caótico, em que
-        # a numpy (somas em blocos) termina longe do C.
+        # por vez, o bias primeiro) e usa a tanhf/expf da libm do PC. Com o C
+        # compilado com -ffp-contract=off, dá o mesmo resultado bit a bit, até em
+        # treino caótico, em que a numpy (somas em blocos) termina longe do C.
         if accumulate not in (None, "sequential"):
             raise ValueError(f"accumulate deve ser None ou 'sequential'; recebido {accumulate!r}")
         self.accumulate = accumulate
@@ -292,6 +320,9 @@ class OdlReference:
         até 0,54 desta referência em 64 passos, e a 5e-4 com esta versão.
         """
         if self.dtype == np.float32:
+            host = _host_libm_float32(fn) if self.accumulate == "sequential" else None
+            if host is not None:
+                return host(np.asarray(z, dtype=np.float32))
             return fn(np.asarray(z, dtype=np.float64)).astype(np.float32)
         return fn(z)
 
