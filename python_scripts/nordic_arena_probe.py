@@ -61,12 +61,29 @@ def _c_name(index: int) -> str:
 
 
 def write_models_header(models: list[tuple[str, Path, int]], out_dir: Path) -> None:
+    """Gera o probe_models.h; os .tflite entram por .incbin.
+
+    Com os bytes escritos como array C, um lote de ~3 MB custava ao GCC vários
+    GB de RAM e minutos por build; o .incbin deixa o assembler copiar o arquivo.
+    O nome de cada .tflite muda o header, então o ninja recompila quando o lote
+    muda (ele não acompanha o arquivo do .incbin).
+    """
     out_dir.mkdir(parents=True, exist_ok=True)
     parts = ["#pragma once\n#include <cstdint>\n\n"]
     for index, (_, path, _) in enumerate(models):
-        data = path.read_bytes()
-        body = ",".join(str(b) for b in data)
-        parts.append(f"alignas(16) static const unsigned char {_c_name(index)}[] = {{{body}}};\n")
+        name = _c_name(index)
+        resolved = str(Path(path).resolve())
+        if '"' in resolved or "\\" in resolved:
+            raise ValueError(f"caminho inválido para .incbin: {resolved}")
+        parts.append(
+            f'__asm__(".section .rodata.{name},\\"a\\",%progbits\\n"\n'
+            f'        ".balign 16\\n"\n'
+            f'        ".global {name}\\n"\n'
+            f'        "{name}:\\n"\n'
+            f'        ".incbin \\"{resolved}\\"\\n"\n'
+            f'        ".previous\\n");\n'
+            f'extern "C" const unsigned char {name}[];\n'
+        )
     parts.append("struct ProbeModel { const char *name; const unsigned char *data; int pipeline_arena; };\n")
     parts.append("static const ProbeModel kProbeModels[] = {\n")
     for index, (name, _, arena) in enumerate(models):
