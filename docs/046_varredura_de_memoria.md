@@ -49,7 +49,7 @@ O script roda o `build_c_model`. Em seguida:
 |---|---|
 | `arena_do_pipeline_menor_que_a_minima` | O firmware gravaria uma arena pequena demais (o bug do KWS). |
 | `invoke_falhou_na_sonda` | `Invoke()` != 0 na arena mínima. |
-| `pilha_acima_da_main_da_nordic` | Pilha acima do `CONFIG_MAIN_STACK_SIZE` do `nrf52840-tflite-test` (4096 B). |
+| `pilha_acima_da_main_da_nordic` | Pilha acima do `CONFIG_MAIN_STACK_SIZE` efetivo do `nrf52840-tflite-test`: o `prj.conf` tem 4096, mas o `compile.sh` acrescenta o `model.conf` (8192), e o último valor vale. |
 | `sonda_no_output`, `sonda_build_failure`, `sonda_probe_error` | A sonda travou, caiu ou não compilou. O script isola o modelo culpado por bisseção. |
 | `arena_maior_que_o_maximo_da_sonda` | Precisa de mais de 1 MiB. É falha só se o modelo caberia em alguma placa. |
 | `op_sem_resolver_map` | Op que o gerador de firmware não sabe registrar. |
@@ -110,6 +110,12 @@ modelos gerados que ainda não foram medidos vão direto para a sonda.
 - `UNIDIRECTIONAL_SEQUENCE_LSTM` (ce_lstm, pvf01) e `BATCH_MATMUL` (ecg01) não
   linkam com o CMSIS-NN do NCS v3.4.0 (doc 044). Esses modelos só passam pelas
   checagens da geração e aparecem como "pulados" na sonda.
+- **Pilha:** a sonda lê a marca d'água da pilha da main
+  (`k_thread_stack_space_get`), que acumula desde o boot. Num lote, cada modelo
+  herda o máximo dos anteriores: o valor é um limite superior, nunca menor que o
+  do próprio modelo. No KWS deu 1.480 B em todos os modelos, contra 8.192 B da
+  main da Nordic. A main do firmware real tem frames próprios (serial,
+  profiler) que a sonda não tem.
 - **ODL:** o C soma em sequência e o numpy usa BLAS. Em float32, o Adam amplifica
   essa diferença. Num ODL 40→128→32→32→10, o erro começa em ~3e-7, estabiliza em
   ~2e-5 após ~30 passos e a classe prevista é a mesma em 300 de 300 passos.

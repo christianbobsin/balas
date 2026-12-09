@@ -1,6 +1,7 @@
 """Testes das partes puras do python_scripts/memory_sweep.py (sem TF, sem QEMU)."""
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -88,8 +89,16 @@ class ProbeCoverage(unittest.TestCase):
         reason = ms.probe_skip_reason({"ops": ["UNIDIRECTIONAL_SEQUENCE_LSTM", "FULLY_CONNECTED"]}, methods)
         self.assertIn("UNIDIRECTIONAL_SEQUENCE_LSTM", reason)
 
-    def test_nordic_main_stack_comes_from_prj_conf(self):
-        self.assertEqual(ms.nordic_main_stack_bytes(), 4096)
+    def test_nordic_main_stack_is_the_effective_kconfig_value(self):
+        """prj.conf tem 4096, mas o model.conf (EXTRA_CONF_FILE do compile.sh) põe 8192."""
+        self.assertEqual(ms.nordic_main_stack_bytes(), 8192)
+        with tempfile.TemporaryDirectory() as tmp:
+            prj, extra = Path(tmp) / "prj.conf", Path(tmp) / "model.conf"
+            prj.write_text("CONFIG_MAIN_STACK_SIZE=4096\n")
+            extra.write_text("# CONFIG_MAIN_STACK_SIZE=1\nCONFIG_FOO=y\n")
+            self.assertEqual(ms.nordic_main_stack_bytes((prj, extra)), 4096)
+            extra.write_text("CONFIG_MAIN_STACK_SIZE=6144\n")
+            self.assertEqual(ms.nordic_main_stack_bytes((prj, extra)), 6144)
 
 
 class Summary(unittest.TestCase):
