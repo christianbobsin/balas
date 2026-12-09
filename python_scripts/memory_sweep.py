@@ -391,6 +391,11 @@ def classify(record: dict, stack_limit: int) -> tuple[list[str], list[str]]:
             failures.append("pilha_acima_da_main_da_nordic")
         elif stack > 0.75 * stack_limit:
             warnings.append("pilha_acima_de_75%_da_main_da_nordic")
+        if probe.get("aborts"):
+            # Numa arena menor que a mínima, o TFLM abortou em vez de devolver
+            # erro: no firmware real, uma arena insuficiente travaria a placa em
+            # vez de responder -2 (doc 044). Com a arena do pipeline o modelo roda.
+            warnings.append("tflm_aborta_com_arena_insuficiente")
     elif probe_status == "alloc_fail_at_max":
         (failures if fits_somewhere else warnings).append("arena_maior_que_o_maximo_da_sonda")
     elif probe_status is not None:
