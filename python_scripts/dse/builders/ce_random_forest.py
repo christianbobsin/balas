@@ -161,8 +161,16 @@ def resolve_params(config: dict, input_shape=None, num_classes=None) -> dict:
 
 
 def canonicalize(config: dict) -> dict:
-    """max_samples só vale com bootstrap; ton_iot_target só com o dataset real."""
+    """max_samples só vale com bootstrap; ton_iot_target só com o dataset real.
+
+    O sklearn usa max(min_samples_split, 2 * min_samples_leaf): um
+    min_samples_split até 2 * min_samples_leaf não muda a árvore.
+    """
     config = dict(config)
+    if "min_samples_split" in config:
+        split = int(_get(config, "min_samples_split"))
+        if split <= 2 * int(_get(config, "min_samples_leaf")):
+            config["min_samples_split"] = None
     if "max_samples" in config and not _as_bool(_get(config, "bootstrap")):
         config["max_samples"] = None
     if "ton_iot_target" in config and _get(config, "dataset") != "ton_iot":
