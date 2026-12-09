@@ -164,6 +164,10 @@ class TestHashingAndCanonical(unittest.TestCase):
         for path, cfg in all_tomls_with_benchmark():
             if cfg["constraints"]:
                 continue
+            # Builders ce_ (suíte estendida) nasceram com canonicalize: não há
+            # hash antigo a preservar (ver test_ce_models).
+            if cfg["benchmark"].startswith("ce_"):
+                continue
             builder = get_builder_module(cfg["benchmark"])
             keys = set(cfg["grid"])
             if keys & set(getattr(builder, "OPTIONAL_GRID_KEYS", ())):
