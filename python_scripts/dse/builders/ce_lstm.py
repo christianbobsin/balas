@@ -130,6 +130,10 @@ def resolve_params(config: dict, input_shape=None, num_classes=None) -> dict:
     }
 
 
+# Chaves cujo valor decide se outras chaves valem (space_report enumera estas).
+CONTROL_KEYS = ("num_layers", "head_units")
+
+
 def canonicalize(config: dict) -> dict:
     """Anula chaves sem efeito (larguras de camadas inexistentes, ativação sem head)."""
     config = dict(config)

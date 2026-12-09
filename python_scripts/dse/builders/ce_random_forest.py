@@ -160,6 +160,10 @@ def resolve_params(config: dict, input_shape=None, num_classes=None) -> dict:
     return p
 
 
+# Chaves cujo valor decide se outras chaves valem (space_report enumera estas).
+CONTROL_KEYS = ("bootstrap", "dataset", "min_samples_leaf", "min_samples_split")
+
+
 def canonicalize(config: dict) -> dict:
     """max_samples só vale com bootstrap; ton_iot_target só com o dataset real.
 

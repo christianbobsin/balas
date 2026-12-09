@@ -141,6 +141,10 @@ def resolve_params(config: dict, input_shape=None, num_classes=None) -> dict:
     return p
 
 
+# Chaves cujo valor decide se outras chaves valem (space_report enumera estas).
+CONTROL_KEYS = ("hidden_layers", "activation", "optimizer", "pretrain_epochs", "dataset")
+
+
 def canonicalize(config: dict) -> dict:
     """Anula chaves sem efeito no modelo (para modelos iguais terem o mesmo hash)."""
     config = dict(config)
