@@ -16,6 +16,7 @@ BUILDER_MAP = {
     "object_detection": "python_scripts.dse.builders.object_detection",
     # Suíte estendida (prefixo ce_): ver modelos_propostos.md e configs/ce_*.toml.
     "ce_lstm": "python_scripts.dse.builders.ce_lstm",
+    "ce_random_forest": "python_scripts.dse.builders.ce_random_forest",
 }
 
 def get_builder_module(benchmark_name: str) -> ModuleType:

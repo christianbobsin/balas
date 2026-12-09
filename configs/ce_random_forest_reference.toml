@@ -1,0 +1,98 @@
+# ===========================================================================
+# ce_random_forest (referência) — Random Forest (suíte estendida, E2a)
+# ===========================================================================
+# Tipo de modelo: RANDOM FOREST (floresta aleatória). Não é uma rede neural:
+# é um conjunto de ÁRVORES DE DECISÃO. Cada árvore é uma sequência de
+# perguntas do tipo "a feature 7 é <= 0,42?": a resposta escolhe o ramo da
+# esquerda ou da direita, até chegar a uma folha, que dá a classe. Cada árvore
+# é treinada com um sorteio diferente das amostras (bootstrap) e, em cada nó,
+# só olha um sorteio das features (max_features). Por isso as árvores erram
+# de jeitos diferentes, e a VOTAÇÃO entre elas acerta mais que cada uma.
+#
+# No microcontrolador, a inferência não tem multiplicações (MACs = 0): são
+# comparações e desvios, com acesso irregular à memória. O modelo fica na
+# flash e a latência DEPENDE DA ENTRADA (o caminho na árvore muda). Uma
+# inferência leva poucos microssegundos, então o firmware repete a predição
+# timing_repeats vezes dentro do tempo medido e o loop divide pelo número de
+# repetições (o relógio da Nordic tem 30,5 us de resolução). O CSV guarda a
+# média e o desvio das profiling_samples amostras (a distribuição pedida pelo
+# E2a); o map JSON guarda nós, profundidades e comparações por inferência.
+#
+# Não há caminho TFLite para árvores: o builder treina com o scikit-learn e
+# gera C++ (mesma interface MyModel do TFLM), no estilo do emlearn:
+#   layout "table":  vetores de nós (feature, limiar, filhos) e um laço;
+#   layout "inline": cada árvore vira uma função de if/else aninhados.
+# A saída em C é idêntica à do scikit-learn (testado bit a bit).
+#
+# Dados: TON_IoT (tráfego de rede, 40 features, 10 classes). Sem o CSV, o
+# builder usa um conjunto SINTÉTICO com o mesmo formato e as mesmas
+# proporções de classe. Para usar o real, ver
+# ~/Desktop/bolsa-embarcados/guia-download-ton-iot.md e trocar
+# dataset = ["ton_iot"].
+#
+# Configuração de referência: o E2a (S141, Javed et al., 2024, RF com TON_IoT
+# no ESP32) não publica os hiperparâmetros. Esta é uma escolha documentada:
+# 10 árvores de profundidade máxima 10, sqrt das features por nó, gini,
+# layout em tabela, limiares float, voto por maioria.
+#
+# Builder: python_scripts/dse/builders/ce_random_forest.py (scikit-learn).
+# Todas as chaves do modelo estão no grid, cada uma com um valor só.
+
+[experiment]
+name = "ce_random_forest_reference"
+benchmark = "ce_random_forest"
+base_seed = 72
+# Mais amostras que os modelos TFLM: a latência depende da entrada.
+profiling_samples = 50
+output_csv = "artifacts/{target}/ce_random_forest_reference.csv"
+output_map = "artifacts/{target}/ce_random_forest_reference_map.json"
+
+[hyperparameters.grid]
+# --- Dados (definem a tarefa; o DSE varia a floresta, não os dados) ---
+# "synthetic" (padrão) ou "ton_iot" (CSV em datasets/ton_iot/).
+dataset = ["synthetic"]
+# Rótulo no TON_IoT: "type" (10 classes) ou "label" (2: normal x ataque).
+ton_iot_target = ["type"]
+num_features = [40]
+num_classes = [10]
+# Sintético: amostras, features informativas, separação entre classes e ruído.
+data_samples = [20000]
+data_informative = [12]
+data_class_sep = [2.0]
+data_label_noise = [0.01]
+# Fração separada para teste (acurácia) e para as amostras enviadas à placa.
+data_test_fraction = [0.25]
+data_seed = [72]
+
+# --- Floresta (os nomes seguem o RandomForestClassifier do scikit-learn) ---
+n_estimators = [10]
+# Profundidade máxima de cada árvore (0 = sem limite).
+max_depth = [10]
+min_samples_split = [2]
+min_samples_leaf = [1]
+# Features sorteadas por nó: "sqrt", "log2" ou fração ("0.5").
+max_features = ["sqrt"]
+# Limite de folhas por árvore (0 = sem limite).
+max_leaf_nodes = [0]
+bootstrap = [true]
+# Fração das amostras por árvore (só com bootstrap).
+max_samples = [1.0]
+criterion = ["gini"]
+# "none" ou "balanced" (pesa as classes raras do TON_IoT).
+class_weight = ["none"]
+train_seed = [72]
+
+# --- Código C gerado ---
+# "table" (laço sobre vetores de nós) ou "inline" (if/else por árvore).
+layout = ["table"]
+# "float" (limiar float32) ou "int16" (entrada e limiares quantizados em Q15).
+threshold_dtype = ["float"]
+# "majority" (cada árvore vota na classe da folha) ou "proba" (soma as
+# probabilidades das folhas, como o predict do scikit-learn).
+voting = ["majority"]
+# Predições por medida de tempo (o loop divide o tempo por este número).
+timing_repeats = [100]
+
+[model_specs]
+input_shape = [40]
+num_classes = 10

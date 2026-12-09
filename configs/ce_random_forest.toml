@@ -1,0 +1,67 @@
+# ===========================================================================
+# ce_random_forest — Random Forest (suíte estendida, E2a), espaço de DSE
+# ===========================================================================
+# Tipo de modelo: RANDOM FOREST (floresta aleatória). Não é uma rede neural:
+# é um conjunto de ÁRVORES DE DECISÃO. Cada árvore faz perguntas do tipo
+# "a feature 7 é <= 0,42?" até chegar a uma folha, que dá a classe. As
+# árvores são treinadas com sorteios diferentes de amostras e de features, e
+# a votação entre elas dá a resposta. A inferência não tem MACs: são
+# comparações e desvios, com acesso irregular à memória, e a latência
+# depende da entrada. Explicação completa em ce_random_forest_reference.toml.
+#
+# Custo: "params" = nós da floresta (limite superior analítico no sorteio;
+# o valor real, depois do treino, vai para o CSV e o map JSON). A RAM e a
+# flash vêm das seções do código compilado com o arm-none-eabi-gcc, e
+# florestas que não cabem na placa viram does_not_fit, como no TFLM.
+#
+# Os dados ficam fixos (a tarefa é a mesma); o espaço varia a floresta e o
+# código C gerado.
+
+[experiment]
+name = "dse_ce_random_forest"
+benchmark = "ce_random_forest"
+base_seed = 72
+profiling_samples = 50
+output_csv = "artifacts/{target}/dse_ce_random_forest.csv"
+output_map = "artifacts/{target}/dse_ce_random_forest_map.json"
+
+[hyperparameters.grid]
+# --- Dados ---
+dataset = ["synthetic"]
+ton_iot_target = ["type"]
+num_features = [40]
+num_classes = [10]
+data_samples = [20000]
+data_informative = [12]
+data_class_sep = [2.0]
+data_label_noise = [0.01]
+data_test_fraction = [0.25]
+data_seed = [72]
+
+# --- Floresta ---
+n_estimators = [1, 2, 5, 10, 20, 50]
+max_depth = [2, 4, 6, 8, 10, 12, 16]
+min_samples_split = [2, 5, 10]
+min_samples_leaf = [1, 2, 5, 10]
+max_features = ["sqrt", "log2", "0.25", "0.5"]
+max_leaf_nodes = [0, 16, 64, 256]
+bootstrap = [true, false]
+max_samples = [0.5, 1.0]
+criterion = ["gini", "entropy"]
+class_weight = ["none", "balanced"]
+train_seed = [72]
+
+# --- Código C gerado ---
+layout = ["table", "inline"]
+threshold_dtype = ["float", "int16"]
+voting = ["majority", "proba"]
+timing_repeats = [100]
+
+[hyperparameters.constraints]
+# Nós da floresta (limite superior): corta florestas que nunca caberiam na
+# flash de nenhuma placa (~12 B por nó em tabela).
+params_range = [1, 200000]
+
+[model_specs]
+input_shape = [40]
+num_classes = 10
