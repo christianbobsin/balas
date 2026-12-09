@@ -39,7 +39,9 @@ class Classify(unittest.TestCase):
     def test_tflm_abort_below_minimum_is_a_warning(self):
         record = _ok_tflite(probe={"status": "ok", "min": 16076, "pipeline_ok": 1, "invoke": 0, "stack_used": 1264,
                                    "aborts": 1})
-        self.assertEqual(ms.classify(record, 8192), ([], ["tflm_aborta_com_arena_insuficiente"]))
+        self.assertEqual(ms.classify(record, 8192), ([], ["tflm_trava_com_arena_insuficiente"]))
+        record["probe"].update(aborts=0, faults=2)  # bus fault no Prepare da LSTM
+        self.assertEqual(ms.classify(record, 8192), ([], ["tflm_trava_com_arena_insuficiente"]))
 
     def test_other_failures(self):
         cases = {
@@ -161,13 +163,16 @@ class ProbeCoverage(unittest.TestCase):
         methods = ms.probe_resolver_methods()
         self.assertIn("AddConv2D", methods)
         self.assertIn("AddDepthwiseConv2D", methods)
-        self.assertNotIn("AddUnidirectionalSequenceLSTM", methods)
+        self.assertIn("AddUnidirectionalSequenceLSTM", methods)
+        self.assertNotIn("AddSvdf", methods)
 
-    def test_lstm_models_are_skipped_with_a_reason(self):
+    def test_models_with_ops_outside_the_probe_are_skipped_with_a_reason(self):
         methods = ms.probe_resolver_methods()
         self.assertIsNone(ms.probe_skip_reason({"ops": ["CONV_2D", "SOFTMAX"]}, methods))
-        reason = ms.probe_skip_reason({"ops": ["UNIDIRECTIONAL_SEQUENCE_LSTM", "FULLY_CONNECTED"]}, methods)
-        self.assertIn("UNIDIRECTIONAL_SEQUENCE_LSTM", reason)
+        # LSTM e BATCH_MATMUL linkam com os fontes extras do CMakeLists da sonda.
+        self.assertIsNone(ms.probe_skip_reason({"ops": ["UNIDIRECTIONAL_SEQUENCE_LSTM", "BATCH_MATMUL"]}, methods))
+        reason = ms.probe_skip_reason({"ops": ["SVDF", "FULLY_CONNECTED"]}, methods)
+        self.assertIn("SVDF", reason)
 
     def test_nordic_main_stack_is_the_effective_kconfig_value(self):
         """prj.conf tem 4096, mas o model.conf (EXTRA_CONF_FILE do compile.sh) põe 8192."""
