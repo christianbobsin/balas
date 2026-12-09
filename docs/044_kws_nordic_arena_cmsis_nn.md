@@ -149,8 +149,20 @@ Requer o NCS v3.4.0 com o módulo tflite-micro do README e um QEMU ARM com
   o problema só aparece com arena menor que a mínima. A sonda agora roda cada
   tentativa numa thread e sobrevive ao `abort()` (campo `aborts`).
 - **STM32 e NXP não ganharam o dreno.** O firmware delas não tem controle de fluxo, então uma falha de `AllocateTensors()` termina em timeout de 60 s (`serial_failure`) e não em travamento.
-- **Não linkam na Nordic (NCS v3.4.0 + tflite-micro `fcc760af`):**
-  - `UNIDIRECTIONAL_SEQUENCE_LSTM`: falta `arm_lstm_unidirectional_s8` no CMSIS-NN do NCS;
-  - `BATCH_MATMUL`: o CMake do módulo não compila o `batch_matmul_common.cc`.
-
-  Então o pvf01/ce_lstm e o ecg01 dão `compile.sh: build_error` na Nordic. Isso não afeta o KWS.
+- **LSTM e BATCH_MATMUL na Nordic (NCS v3.4.0 + tflite-micro `fcc760af`).** Os
+  fontes existem, mas os módulos não os compilam: o CMake do CMSIS-NN só pega
+  `LSTMFunctions/*_s16.c` e `FullyConnectedFunctions/*_s8.c` (ficam de fora
+  `arm_lstm_unidirectional_s8.c` e `arm_vector_sum_s8_s64.c`), e o do tflite-micro
+  deixa de fora o `batch_matmul_common.cc`. O pvf01/ce_lstm e o ecg01 davam
+  `compile.sh: build_error`. O `CMakeLists.txt` do `nrf52840-tflite-test` agora
+  compila os três; o firmware linka com o pvf01 de referência, o ecg01 de
+  referência e um ce_lstm, e o KWS continua compilando. Na sonda (QEMU), os
+  três rodam o `Invoke()` na arena mínima e cabem na arena do pipeline
+  (ecg01: mínima 13.780 B, pipeline 14.592 B; pvf01: 6.728 B e 7.392 B). Falta
+  rodar na placa. Se uma versão futura do NCS passar a compilar esses fontes,
+  o link acusa símbolo duplicado e as linhas saem do `CMakeLists.txt`.
+- **Com arena insuficiente, a LSTM também derruba a CPU.** Depois de uma
+  alocação que falha no Prepare da LSTM, os buffers temporários ficam alocados,
+  e o `GreedyMemoryPlanner` (ou o `TfLiteEvalTensorByteLength`) lê ponteiros
+  inválidos: bus fault, a placa trava. Como no `abort()` do depthwise, só com
+  arena menor que a mínima. A sonda conta essas tentativas em `faults`.
