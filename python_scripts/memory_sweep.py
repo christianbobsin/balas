@@ -53,6 +53,7 @@ import tempfile
 import time
 import traceback
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolExecutor, wait
+from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -231,6 +232,8 @@ def _generate_c(config: dict, variant: str) -> dict:
 def generate(job: tuple) -> dict:
     """Processo de geração: nunca levanta exceção, devolve o registro."""
     iteration, seed, config, hash_id, variant = job
+    if str(iteration) == os.environ.get("BALAS_MEMORY_SWEEP_TEST_CRASH"):
+        os._exit(1)  # só para teste: simula o OOM killer matando o processo
     record = {"iteration": iteration, "seed": seed, "hash": hash_id, "variant": variant, "config": config}
     start = time.monotonic()
     try:
@@ -558,6 +561,9 @@ def main() -> int:
     args = parser.parse_args()
 
     os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
+    # Builds da sonda: um build completo com -j de todas as CPUs abre ~18
+    # compiladores de ~250 MB cada; somado aos processos do TF, falta RAM.
+    os.environ.setdefault("CMAKE_BUILD_PARALLEL_LEVEL", str(max(2, (os.cpu_count() or 4) // 2)))
     from python_scripts.config import find_stm32tflm
     from python_scripts.dse.builders import get_builder_module
     from python_scripts.dse.config_loader import DRY_RUN_TARGET, load_dse_config
@@ -630,11 +636,20 @@ def main() -> int:
           f"saída em {out}", flush=True)
 
     # --- Geração e sonda em paralelo -------------------------------------------
-    gen_pool = ProcessPoolExecutor(
-        max_workers=args.workers, mp_context=mp.get_context("spawn"),
-        initializer=_init_worker, initargs=(toml, str(models_dir), str(work)),
-        max_tasks_per_child=args.tasks_per_worker,
-    )
+    def new_gen_pool() -> ProcessPoolExecutor:
+        return ProcessPoolExecutor(
+            max_workers=args.workers, mp_context=mp.get_context("spawn"),
+            initializer=_init_worker, initargs=(toml, str(models_dir), str(work)),
+            max_tasks_per_child=args.tasks_per_worker,
+        )
+
+    gen_pool = new_gen_pool()
+    # Quando um processo morre, o pool quebra e todos os jobs em andamento falham
+    # juntos, sem dizer quem foi. Eles viram suspeitos e são refeitos um por vez;
+    # só conta como morte de um modelo a que acontece com ele sozinho no pool.
+    suspects: list[tuple] = []
+    solo: dict = {}
+    deaths: dict[int, int] = {}
     probe_pool = ThreadPoolExecutor(max_workers=args.probe_workers) if measure == "qemu" else None
     slots: queue.Queue = queue.Queue()
     for k in range(args.probe_workers):
@@ -660,6 +675,13 @@ def main() -> int:
     last_summary = time.monotonic()
 
     def submit_gen():
+        if suspects:
+            if not gen_futures:
+                job = suspects.pop()
+                future = gen_pool.submit(generate, job)
+                gen_futures[future] = job
+                solo["future"] = future
+            return
         while len(gen_futures) < window:
             job = next(job_iter, None)
             if job is None:
@@ -695,15 +717,25 @@ def main() -> int:
             if not waiting:
                 break
             done, _ = wait(waiting, timeout=60, return_when=FIRST_COMPLETED)
+            broken = False
             for future in done:
                 if future in gen_futures:
                     job = gen_futures.pop(future)
                     try:
                         record = future.result()
                     except Exception as exc:  # noqa: BLE001 - processo morreu (ex.: falta de memória)
+                        broken = True
+                        if solo.get("future") is not future:
+                            suspects.append(job)
+                            continue
+                        deaths[job[0]] = deaths.get(job[0], 0) + 1
+                        if deaths[job[0]] < 2:
+                            suspects.append(job)
+                            continue
                         record = {"iteration": job[0], "seed": job[1], "hash": job[3], "variant": job[4],
                                   "config": job[2], "status": "build_failure",
-                                  "error": f"processo de geração morreu: {type(exc).__name__}: {exc}"}
+                                  "error": "o processo de geração morreu 2 vezes com este modelo sozinho: "
+                                           f"{type(exc).__name__}: {exc}"}
                     save(record)
                     done_gen += 1
                     if record.get("status") == "ok" and record.get("kind") == "tflite":
@@ -718,6 +750,15 @@ def main() -> int:
                         record["probe"] = results.get(probe_name(record), {"status": "no_output"})
                         save(record)
                         finish_model(record)
+            if broken or any(f.done() and isinstance(f.exception(), BrokenProcessPool) for f in gen_futures):
+                for future, job in list(gen_futures.items()):
+                    gen_futures.pop(future)
+                    suspects.append(job)
+                gen_pool.shutdown(wait=False, cancel_futures=True)
+                print(f"[memory_sweep] {time.strftime('%H:%M:%S')} um processo de geração morreu "
+                      f"(falta de memória?); recriando o pool e refazendo {len(suspects)} modelos um a um",
+                      flush=True)
+                gen_pool = new_gen_pool()
             submit_gen()
             if time.monotonic() - last_summary > 120 or not (gen_futures or probe_futures or to_probe):
                 summary = write_summary()
