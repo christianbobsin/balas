@@ -4,6 +4,7 @@
 
 #include "model_data.h"
 #include "quantization.h"
+#include "serial_io.h"
 
 namespace {
 alignas(16) uint8_t tensor_arena[TENSOR_ARENA_SIZE];
@@ -37,6 +38,11 @@ MyModel::MyModel()
 bool MyModel::read_input()
 {
     if (!ready) {
+        // A entrada é consumida mesmo assim. Antes, read_input() voltava sem ler
+        // e o host, com controle de fluxo por hardware (hw-flow-control no
+        // overlay, rtscts no pyserial), ficava preso para sempre no envio: a
+        // barra do deploy parava em 100% e o DSE não andava (KWS, 12/2026).
+        serial_discard(static_cast<std::size_t>(model_input_elements()) * sizeof(float));
         return false;
     }
     TfLiteTensor *input_tensor = interpreter.input_tensor(0);
@@ -83,4 +89,24 @@ int MyModel::get_output_size()
 int MyModel::get_arena_used_bytes()
 {
     return interpreter.arena_used_bytes();
+}
+
+int MyModel::model_input_elements() const
+{
+    if (model == nullptr || model->subgraphs() == nullptr || model->subgraphs()->size() == 0) {
+        return 0;
+    }
+    const tflite::SubGraph *subgraph = model->subgraphs()->Get(0);
+    if (subgraph->inputs() == nullptr || subgraph->inputs()->size() == 0 || subgraph->tensors() == nullptr) {
+        return 0;
+    }
+    const tflite::Tensor *tensor = subgraph->tensors()->Get(subgraph->inputs()->Get(0));
+    if (tensor == nullptr || tensor->shape() == nullptr) {
+        return 0;
+    }
+    int elements = 1;
+    for (const int32_t dim : *tensor->shape()) {
+        elements *= dim;
+    }
+    return elements;
 }

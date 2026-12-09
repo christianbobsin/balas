@@ -30,3 +30,13 @@ void serial_write(const uint8_t *src, std::size_t n_bytes)
         uart_poll_out(uart_device, src[index]);
     }
 }
+
+void serial_discard(std::size_t n_bytes)
+{
+    uint8_t chunk[16];
+    while (n_bytes > 0) {
+        const std::size_t n = n_bytes < sizeof(chunk) ? n_bytes : sizeof(chunk);
+        serial_read(chunk, n);
+        n_bytes -= n;
+    }
+}

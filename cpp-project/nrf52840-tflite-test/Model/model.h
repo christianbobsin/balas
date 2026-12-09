@@ -22,8 +22,15 @@ public:
     // MLPerf Tiny: a quantização da entrada e da saída fica fora da medida.
     // read_input() lê a entrada float32 da serial e quantiza direto no tensor.
     bool read_input();
+    // false quando AllocateTensors() falhou (arena pequena, op ausente etc.).
+    bool is_ready() const { return ready; }
     bool invoke();
     void get_output(ModelOutput &output);
     int get_output_size();
     int get_arena_used_bytes();
+
+private:
+    // Elementos da entrada lidos direto do flatbuffer: funciona mesmo quando
+    // AllocateTensors() falhou e o tensor de entrada não existe.
+    int model_input_elements() const;
 };

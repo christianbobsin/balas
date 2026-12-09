@@ -43,7 +43,9 @@ int main()
         // Cronometra só a inferência (TG2 / MLPerf Tiny): sem quantização e
         // desquantização, como na NXP.
         bool inference_ok = false;
-        int32_t inference_time_us = -1;
+        // -2: o modelo não carregou (AllocateTensors falhou); -1: Invoke() falhou.
+        // O host trata -2 como falha determinística, sem repetir a iteração.
+        int32_t inference_time_us = model.is_ready() ? -1 : -2;
         if (input_ok) {
             start_timing();
             inference_ok = model.invoke();
