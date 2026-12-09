@@ -36,6 +36,11 @@ class Classify(unittest.TestCase):
         record["probe"]["stack_used"] = 3500
         self.assertEqual(ms.classify(record, 4096), ([], ["pilha_acima_de_75%_da_main_da_nordic"]))
 
+    def test_tflm_abort_below_minimum_is_a_warning(self):
+        record = _ok_tflite(probe={"status": "ok", "min": 16076, "pipeline_ok": 1, "invoke": 0, "stack_used": 1264,
+                                   "aborts": 1})
+        self.assertEqual(ms.classify(record, 8192), ([], ["tflm_aborta_com_arena_insuficiente"]))
+
     def test_other_failures(self):
         cases = {
             "invoke_falhou_na_sonda": _ok_tflite(probe={"status": "ok", "min": 1, "pipeline_ok": 1, "invoke": 1}),

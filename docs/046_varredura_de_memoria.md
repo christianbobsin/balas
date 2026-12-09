@@ -62,6 +62,7 @@ Avisos não reprovam o modelo:
 - pilha acima de 75%;
 - ODL com diferença só de arredondamento (até 1e-3, mesma classe; ver abaixo);
 - ODL com treino mal condicionado em float32 (`treino_mal_condicionado_em_float32`, ver abaixo);
+- TFLM que aborta numa arena menor que a mínima (`tflm_aborta_com_arena_insuficiente`, ver abaixo);
 - `estimate_cost` subestimando a RAM ou a flash real de um modelo C. Isso afeta
   só o `space_report`, porque o loop usa o arm-g++.
 
@@ -111,12 +112,17 @@ modelos gerados que ainda não foram medidos vão direto para a sonda.
 - `UNIDIRECTIONAL_SEQUENCE_LSTM` (ce_lstm, pvf01) e `BATCH_MATMUL` (ecg01) não
   linkam com o CMSIS-NN do NCS v3.4.0 (doc 044). Esses modelos só passam pelas
   checagens da geração e aparecem como "pulados" na sonda.
-- **Pilha:** a sonda lê a marca d'água da pilha da main
-  (`k_thread_stack_space_get`), que acumula desde o boot. Num lote, cada modelo
-  herda o máximo dos anteriores: o valor é um limite superior, nunca menor que o
-  do próprio modelo. No KWS deu 1.480 B em todos os modelos, contra 8.192 B da
-  main da Nordic. A main do firmware real tem frames próprios (serial,
-  profiler) que a sonda não tem.
+- **Pilha:** cada tentativa (`AllocateTensors` e, na arena mínima, `Invoke`)
+  roda numa thread nova da sonda, e `stack_used` é a maior marca d'água
+  (`k_thread_stack_space_get`) entre as tentativas do modelo. No KWS deu
+  1.264 B, contra 8.192 B da main da Nordic. A main do firmware real tem frames
+  próprios (serial, profiler) que a sonda não tem.
+- **`abort()` do TFLM:** com arena menor que a mínima, o TFLM do NCS pode
+  abortar em vez de devolver erro (doc 044). A sonda devolve o controle ao
+  kernel no `k_sys_fatal_error_handler`, conta a tentativa como falha de
+  alocação e segue a busca. O modelo ganha o aviso
+  `tflm_aborta_com_arena_insuficiente`. Antes disso, esses modelos saíam como
+  `sonda_no_output`.
 - **ODL:** o C soma em sequência e o numpy usa BLAS. Em float32, o Adam amplifica
   essa diferença. Num ODL 40→128→32→32→10, o erro começa em ~3e-7, estabiliza em
   ~2e-5 após ~30 passos e a classe prevista é a mesma em 300 de 300 passos.
