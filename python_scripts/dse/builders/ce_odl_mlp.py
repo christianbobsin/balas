@@ -152,6 +152,11 @@ def canonicalize(config: dict) -> dict:
         active = [f"hidden_units_{i}" for i in range(1, layers + 1)]
         if all(config.get(k) is not None for k in active):
             config["hidden_units"] = None
+    if layers == 0:
+        # Só a camada de saída: sem ativação oculta e "all" == "last".
+        for key in ("activation", "trainable"):
+            if key in config:
+                config[key] = None
     if "leaky_slope" in config and _get(config, "activation") != "leaky_relu":
         config["leaky_slope"] = None
     optimizer = _get(config, "optimizer")
