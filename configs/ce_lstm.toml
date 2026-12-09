@@ -22,11 +22,11 @@
 # A restrição de MACs corta o canto caro (janela longa x 3 camadas largas),
 # que passaria de ~20 M MACs e de vários segundos por inferência na Nordic.
 #
-# Na Nordic (NCS v3.4.0) este modelo NÃO LINKA: o kernel LSTM do CMSIS-NN no
-# tflite-micro do NCS chama arm_lstm_unidirectional_s8 e arm_vector_sum_s8_s64,
-# que o CMSIS-NN do NCS não tem. O loop grava "compile.sh: build_error" e
-# segue. O pvf01 tem o mesmo problema. Na STM32 e na NXP roda normalmente
-# (docs/045_suite_estendida_ce.md).
+# Na Nordic (NCS v3.4.0), o kernel LSTM do CMSIS-NN no tflite-micro do NCS
+# chama arm_lstm_unidirectional_s8 e arm_vector_sum_s8_s64, que o módulo
+# CMSIS-NN do NCS não compila; o CMakeLists.txt do nrf52840-tflite-test os
+# acrescenta (antes, "compile.sh: build_error", como no pvf01). Na STM32 e na
+# NXP roda normalmente (docs/045_suite_estendida_ce.md).
 
 [experiment]
 name = "dse_ce_lstm"
