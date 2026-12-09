@@ -11,10 +11,33 @@ def _warn(message: str) -> None:
     print(f"⚠️  [arena_estimator] {message}", file=sys.stderr)
 
 
+def _align16(value: int) -> int:
+    return (int(value) + 15) // 16 * 16
+
+
+def cmsis_nn_scratch_bytes(model_path: str) -> int:
+    """Maior buffer de rascunho que os kernels CMSIS-NN pedem na arena (bytes).
+
+    O ``stm32tflm`` mede a arena com kernels sem esse rascunho. Os firmwares do
+    balas compilam o TFLM com CMSIS-NN (Nordic: CONFIG_TENSORFLOW_LITE_MICRO_
+    CMSIS_NN_KERNELS=y), que pede, via RequestScratchBufferInArena, por exemplo
+    canais x kh x kw x 2 B num depthwise que não seja 3x3 e 2 x cin x kh x kw x 2 B
+    no im2col de uma conv. Sem essa parcela, 27 dos 60 primeiros modelos do
+    kws.toml não passavam do AllocateTensors() na nRF52840 (o modelo #4 pede
+    31.196 B e o firmware tinha 30.208 B) e a placa parava de responder.
+    Medido no QEMU (mps2/an386, mesmo TFLM e CMSIS-NN do NCS v3.4.0) com
+    python_scripts/nordic_arena_probe.py; ver docs/044_kws_nordic_arena_cmsis_nn.md.
+    """
+    from python_scripts.dse.tflite_inspect import inspect_tflite
+
+    return _align16(inspect_tflite(model_path)["max_scratch_bytes"])
+
+
 def estimate_tensor_arena_size(model_path: str) -> int:
     """Estima a arena do TFLM (bytes) para um .tflite quantizado.
 
-    1. Usa o ``stm32tflm`` (ST) quando disponível, como antes.
+    1. Usa o ``stm32tflm`` (ST) quando disponível, como antes, somando o maior
+       rascunho do CMSIS-NN (``cmsis_nn_scratch_bytes``), que ele não conta.
     2. Sem ele, usa uma estimativa por liveness: pico dos tensores de ativação
        vivos ao mesmo tempo + overhead persistente do TFLM + maior scratch do
        CMSIS-NN. Pesos e biases ficam na flash e não entram na conta.
@@ -35,7 +58,7 @@ def estimate_tensor_arena_size(model_path: str) -> int:
             )
             for line in result.stdout.splitlines():
                 if line.startswith("Ram:"):
-                    return int(line.split(":")[1].strip())
+                    return int(line.split(":")[1].strip()) + cmsis_nn_scratch_bytes(model_path)
             _warn(f"stm32tflm não imprimiu 'Ram:'; usando a estimativa por liveness.")
         except Exception as exc:
             _warn(f"stm32tflm falhou ({exc}); usando a estimativa por liveness.")
