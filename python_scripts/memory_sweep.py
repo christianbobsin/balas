@@ -168,25 +168,39 @@ def _generate_tflite(config: dict, variant: str, iteration: int, hash_id: str) -
     return record
 
 
-def _c_host_check(cmodel) -> str:
-    """O C compilado no PC tem de dar o mesmo que a referência em Python."""
+# Treino no aparelho (ODL): C (somas em sequência) e numpy (BLAS) arredondam
+# diferente em float32 e o Adam amplifica isso; num ODL de 128-32-32 o erro
+# começa em ~3e-7 e para em ~2e-5 (300 passos, mesma classe em todos). Erro de
+# lógica dá ordens de grandeza acima.
+C_HOST_TOLERANCE = 1e-4
+C_HOST_WARN_TOLERANCE = 1e-3
+
+
+def _c_host_check(cmodel) -> tuple[str, float]:
+    """O C compilado no PC contra a referência em Python: (veredito, erro máximo)."""
     import numpy as np
 
     from python_scripts.dse import c_models
 
-    x = cmodel.sample_pool[:32]
+    x = cmodel.sample_pool[:64]
     run = c_models.run_on_host(cmodel, x, workdir=_W["tmp"] / "host")
     if not np.isfinite(run.outputs).all():
-        return "saída não finita"
+        return "saída não finita", float("nan")
     if hasattr(cmodel, "reference"):
         expected = cmodel.reference(x)
         if not np.array_equal(run.outputs, expected):
-            return f"difere da referência em {int((run.outputs != expected).any(axis=1).sum())} de {len(x)} amostras"
-        return "ok"
+            wrong = int((run.outputs != expected).any(axis=1).sum())
+            return f"difere da referência em {wrong} de {len(x)} amostras", float(np.max(np.abs(run.outputs - expected)))
+        return "ok", 0.0
     reference = cmodel.reference_factory()
     expected = np.array([reference.step(row[:-1], int(row[-1])) for row in x])
     err = float(np.max(np.abs(run.outputs - expected)))
-    return "ok" if err <= 1e-5 else f"erro máximo {err:.3g} contra a referência (tolerância 1e-5)"
+    if err <= C_HOST_TOLERANCE:
+        return "ok", err
+    same_class = bool((run.outputs.argmax(axis=1) == expected.argmax(axis=1)).all())
+    if err <= C_HOST_WARN_TOLERANCE and same_class:
+        return "ok_com_arredondamento", err
+    return f"erro máximo {err:.3g} contra a referência (mesma classe: {same_class})", err
 
 
 def _generate_c(config: dict, variant: str) -> dict:
@@ -211,8 +225,7 @@ def _generate_c(config: dict, variant: str) -> dict:
         "macs": metrics.get("macs"),
         "metrics": metrics,
         "fits": _fits(int(sizes["flash"]), int(sizes["ram"])),
-        "host_check": _c_host_check(cmodel),
-    }
+    } | dict(zip(("host_check", "host_err"), _c_host_check(cmodel)))
 
 
 def generate(job: tuple) -> dict:
@@ -312,7 +325,10 @@ def classify(record: dict, stack_limit: int) -> tuple[list[str], list[str]]:
         failures.append("op_sem_resolver_map")
     if record.get("host_invoke", "ok") != "ok":
         failures.append("invoke_no_pc_falhou")
-    if record.get("host_check", "ok") != "ok":
+    host_check = record.get("host_check", "ok")
+    if host_check == "ok_com_arredondamento":
+        warnings.append("c_difere_da_referencia_só_no_arredondamento")
+    elif host_check != "ok":
         failures.append("c_diferente_da_referencia")
     if record.get("kind") == "c":
         if record.get("ram_est") is not None and record["ram_est"] < record["ram_arm"]:
@@ -352,7 +368,7 @@ def summarize(records: dict[int, dict], meta: dict) -> dict:
     failures, warnings_count, failure_counts = [], {}, {}
     fits = {}
     margins, margin_pct, liveness_err, stacks, gen_times = [], [], [], [], []
-    ram_err, flash_ratio = [], []
+    ram_err, flash_ratio, host_err = [], [], []
     probed = skipped = 0
     skip_reasons: dict[str, int] = {}
     for it in sorted(records):
@@ -392,6 +408,8 @@ def summarize(records: dict[int, dict], meta: dict) -> dict:
                 ram_err.append(r["ram_est"] - r["ram_arm"])
             if r.get("flash_est"):
                 flash_ratio.append(r["flash_est"] / max(1, r["flash_arm"]))
+            if r.get("host_err") is not None and r["host_err"] == r["host_err"]:
+                host_err.append(r["host_err"])
     worst = sorted(
         (it for it in records if (records[it].get("probe") or {}).get("status") == "ok"),
         key=lambda it: records[it]["arena_pipeline"] - records[it]["probe"]["min"],
@@ -420,6 +438,7 @@ def summarize(records: dict[int, dict], meta: dict) -> dict:
         "stack_used": stats(stacks),
         "c_ram_est_minus_arm": stats(ram_err),
         "c_flash_est_over_arm": stats([round(x, 3) for x in flash_ratio]),
+        "c_host_max_abs_err": stats(host_err),
         "gen_seconds_per_model": stats(gen_times),
         "worst_margins": [
             {"iteration": it, "hash": records[it]["hash"], "arena_pipeline": records[it]["arena_pipeline"],
@@ -427,6 +446,27 @@ def summarize(records: dict[int, dict], meta: dict) -> dict:
             for it in worst
         ],
     }
+
+
+def _probe_section(summary: dict, lines: list[str]) -> None:
+    lines.append("## Medição na sonda (QEMU, TFLM + CMSIS-NN da Nordic)")
+    lines.append("")
+    lines.append(f"- Medidos: {summary['probed']}; pulados: {summary['probe_skipped']} "
+                 f"{summary['probe_skip_reasons'] or ''}; pendentes: {summary['pending_probe']}")
+    lines.append(f"- Folga arena do pipeline − mínima (B): {summary['margin_pipeline_minus_min_bytes']}")
+    lines.append(f"- Folga em % da mínima: {summary['margin_pipeline_minus_min_pct']}")
+    lines.append(f"- Estimativa por liveness − mínima (B): {summary['liveness_minus_min_bytes']} "
+                 f"(abaixo da mínima em {summary['liveness_below_min']})")
+    lines.append(f"- Pilha usada (B): {summary['stack_used']}")
+    if summary["worst_margins"]:
+        lines.append("")
+        lines.append("Menores folgas:")
+        lines.append("")
+        lines.append("| iteração | hash | arena pipeline | mínima | folga |")
+        lines.append("|---|---|---|---|---|")
+        for w in summary["worst_margins"]:
+            lines.append(f"| {w['iteration']} | {w['hash']} | {w['arena_pipeline']} | {w['min']} | {w['margin']} |")
+    lines.append("")
 
 
 def write_markdown(summary: dict, path: Path) -> None:
@@ -462,29 +502,15 @@ def write_markdown(summary: dict, path: Path) -> None:
         for name, count in sorted(summary["warning_counts"].items()):
             lines.append(f"- {name}: {count}")
         lines.append("")
-    lines.append("## Medição na sonda (QEMU, TFLM + CMSIS-NN da Nordic)")
-    lines.append("")
-    lines.append(f"- Medidos: {summary['probed']}; pulados: {summary['probe_skipped']} "
-                 f"{summary['probe_skip_reasons'] or ''}; pendentes: {summary['pending_probe']}")
-    lines.append(f"- Folga arena do pipeline − mínima (B): {summary['margin_pipeline_minus_min_bytes']}")
-    lines.append(f"- Folga em % da mínima: {summary['margin_pipeline_minus_min_pct']}")
-    lines.append(f"- Estimativa por liveness − mínima (B): {summary['liveness_minus_min_bytes']} "
-                 f"(abaixo da mínima em {summary['liveness_below_min']})")
-    lines.append(f"- Pilha usada (B): {summary['stack_used']}")
-    if summary["worst_margins"]:
-        lines.append("")
-        lines.append("Menores folgas:")
-        lines.append("")
-        lines.append("| iteração | hash | arena pipeline | mínima | folga |")
-        lines.append("|---|---|---|---|---|")
-        for w in summary["worst_margins"]:
-            lines.append(f"| {w['iteration']} | {w['hash']} | {w['arena_pipeline']} | {w['min']} | {w['margin']} |")
+    if summary["measure"] == "qemu":
+        _probe_section(summary, lines)
     if summary["c_ram_est_minus_arm"] or summary["c_flash_est_over_arm"]:
         lines.append("")
         lines.append("## Modelos C (arm-none-eabi-g++)")
         lines.append("")
         lines.append(f"- RAM estimate_cost − RAM real (B): {summary['c_ram_est_minus_arm']}")
         lines.append(f"- Flash estimate_cost / flash real: {summary['c_flash_est_over_arm']}")
+        lines.append(f"- Erro máximo do C (PC) contra a referência em Python: {summary['c_host_max_abs_err']}")
     lines.append("")
     lines.append("## Cabe na placa (mesmo filtro does_not_fit do loop)")
     lines.append("")

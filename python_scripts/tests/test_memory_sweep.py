@@ -54,6 +54,11 @@ class Classify(unittest.TestCase):
         record["fits"] = {"nordic": "RAM", "stm32": "RAM", "nxp": "RAM"}
         self.assertEqual(ms.classify(record, 4096), ([], ["arena_maior_que_o_maximo_da_sonda"]))
 
+    def test_c_rounding_difference_is_a_warning(self):
+        record = {"iteration": 0, "status": "ok", "kind": "c", "host_check": "ok_com_arredondamento",
+                  "ram_est": 10, "ram_arm": 10}
+        self.assertEqual(ms.classify(record, 4096), ([], ["c_difere_da_referencia_só_no_arredondamento"]))
+
     def test_c_model_underestimate_is_a_warning(self):
         record = {"iteration": 0, "status": "ok", "kind": "c", "host_check": "ok", "ram_est": 9, "ram_arm": 10,
                   "flash_est": 100, "flash_arm": 90}
