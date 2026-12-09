@@ -1,0 +1,37 @@
+# ===========================================================================
+# DSE — pvf01 (LSTM de previsão fotovoltaica, State Grid, 15 min)
+# ===========================================================================
+# Espaço centrado na referência (LSTM 32 -> Dense 4, janela de 96 passos),
+# variando para cima e para baixo. Com o filtro de params abaixo sobram 2.244
+# modelos distintos; a mediana fica em ~1,1x os MACs da referência e ~43% dos
+# modelos são menores que ela (simulação com o custo analítico, 07/12/2026).
+#
+# Referência: 4.868 params (pesos e bias; o .tflite conta 4.941 com os
+# tensores de estado e constantes do STRIDED_SLICE), 442.496 MACs.
+
+[experiment]
+name = "dse_pvf01"
+benchmark = "pv_forecasting"
+base_seed = 72
+profiling_samples = 10
+output_csv = "artifacts/{target}/dse_pvf01.csv"
+output_map = "artifacts/{target}/dse_pvf01_map.json"
+
+[hyperparameters.grid]
+# Janela de entrada: 12 h, 24 h (referência) e 48 h de passos de 15 min.
+window = [48, 96, 192]
+# 1 ou 2 LSTMs empilhadas e o tamanho do estado de cada uma (referência: 1 x 32).
+lstm_layers = [1, 2]
+lstm_units_1 = [8, 12, 16, 24, 32, 48, 64]
+lstm_units_2 = [8, 12, 16, 24, 32, 48, 64]
+# Dense oculta antes da saída (0 = sem, como a referência) e a ativação dela.
+head_units = [0, 8, 16, 32]
+activation = ["relu", "relu6", "leaky_relu", "hard_swish", "sigmoid", "tanh"]
+leaky_slope = [0.1, 0.3]
+
+[hyperparameters.constraints]
+params_ratio = [0.3, 3.5]
+
+[model_specs]
+input_shape = [96, 4]
+num_classes = 4

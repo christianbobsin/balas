@@ -1,0 +1,40 @@
+# ===========================================================================
+# DSE — ecg01 (transformer pequeno para batimentos de ECG, MIT-BIH)
+# ===========================================================================
+# Espaço centrado na referência (tokens de 16 amostras, d_model 16, 2 blocos,
+# 2 cabeças de 8, feed-forward 2 x d_model), variando para cima e para baixo.
+# Com o filtro de params abaixo sobram ~6.800 modelos distintos; a mediana fica
+# em ~1,1x os MACs da referência e ~46% dos modelos são menores que ela
+# (simulação com o custo analítico, 07/12/2026). Os MACs podem chegar a ~10x
+# com 32 tokens, porque a atenção cresce com o quadrado do nº de tokens.
+#
+# Referência: 4.805 params (pesos, bias e BatchNorm; o .tflite conta 4.713),
+# 86.096 MACs. Dense quantizadas por canal (ver ecg_classification.py).
+
+[experiment]
+name = "dse_ecg01"
+benchmark = "ecg_classification"
+base_seed = 72
+profiling_samples = 10
+output_csv = "artifacts/{target}/dse_ecg01.csv"
+output_map = "artifacts/{target}/dse_ecg01_map.json"
+
+[hyperparameters.grid]
+# Amostras por token: 8 (32 tokens), 16 (16 tokens, referência), 32 (8 tokens).
+patch_len = [8, 16, 32]
+d_model = [8, 12, 16, 24, 32]
+num_blocks = [1, 2, 3]
+num_heads = [1, 2, 4]
+key_dim = [4, 8, 16]
+# Largura do feed-forward = d_model x ffn_mult (referência: 2).
+ffn_mult = [1, 2, 4]
+# Ativação do feed-forward (a referência usa relu).
+activation = ["relu", "relu6", "leaky_relu", "hard_swish", "sigmoid", "tanh"]
+leaky_slope = [0.1, 0.3]
+
+[hyperparameters.constraints]
+params_ratio = [0.3, 3.5]
+
+[model_specs]
+input_shape = [256, 1]
+num_classes = 5

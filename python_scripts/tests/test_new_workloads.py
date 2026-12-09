@@ -315,5 +315,106 @@ class TestNewWorkloads(unittest.TestCase):
                 self.assertEqual(result["fits"], self.OD01_FITS[target], f"od01 em {target}: {result}")
 
 
+# ===========================================================================
+# Fase 2: espaços de busca do pvf01 (LSTM) e do ecg01 (transformer)
+# ===========================================================================
+DSE_TOMLS = {"pvf01": REPO_ROOT / "configs" / "pvf01.toml", "ecg01": REPO_ROOT / "configs" / "ecg01.toml"}
+
+
+class TestNewWorkloadSpaces(unittest.TestCase):
+    """Custo analítico, canonicalização e sorteio dos dois espaços novos (sem placa)."""
+
+    # Um config de cada canto do espaço; MACs analíticos têm de bater com o .tflite.
+    COST_CASES = {
+        "pvf01": [
+            {"window": 48, "lstm_layers": 2, "lstm_units_1": 8, "lstm_units_2": 64,
+             "head_units": 16, "activation": "hard_swish"},
+            {"window": 192, "lstm_layers": 1, "lstm_units_1": 12, "head_units": 32,
+             "activation": "leaky_relu", "leaky_slope": 0.3},
+        ],
+        "ecg01": [
+            {"patch_len": 8, "d_model": 12, "num_blocks": 3, "num_heads": 4, "key_dim": 16,
+             "ffn_mult": 4, "activation": "tanh"},
+            {"patch_len": 32, "d_model": 8, "num_blocks": 1, "num_heads": 1, "key_dim": 4,
+             "ffn_mult": 1, "activation": "relu6"},
+        ],
+    }
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp_dir = Path(tempfile.mkdtemp(prefix="balas_new_spaces_tests_"))
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp_dir, ignore_errors=True)
+
+    def _cfg(self, model_id):
+        cfg = load_dse_config(str(DSE_TOMLS[model_id]), target="nxp")
+        return cfg, get_builder_module(cfg["benchmark"])
+
+    def test_grids_valid_and_reference_cost(self):
+        for model_id, macs in (("pvf01", 442496), ("ecg01", 86096)):
+            with self.subTest(model=model_id):
+                cfg, builder = self._cfg(model_id)
+                self.assertEqual(validate_grid(builder, cfg["grid"]), [])
+                self.assertEqual(builder.estimate_cost({}, cfg["input_shape"], cfg["num_classes"])["macs"], macs)
+
+    def test_analytic_macs_match_tflite(self):
+        for model_id, cases in self.COST_CASES.items():
+            cfg, builder = self._cfg(model_id)
+            for i, config in enumerate(cases):
+                with self.subTest(model=model_id, config=config):
+                    est = builder.estimate_cost(config, cfg["input_shape"], cfg["num_classes"])
+                    tflite = builder.build_and_quantize_model(
+                        config, f"{model_id}_cost_{i}", self.tmp_dir,
+                        input_shape=cfg["input_shape"], num_classes=cfg["num_classes"])
+                    self.assertEqual(count_macs(str(tflite)), est["macs"])
+                    # O .tflite conta também constantes de forma e os tensores de estado.
+                    self.assertAlmostEqual(inspect_tflite(tflite)["params"] / est["params"], 1.0, delta=0.05)
+
+    def test_stacked_lstm_is_fused(self):
+        cfg, builder = self._cfg("pvf01")
+        tflite = builder.build_and_quantize_model(
+            self.COST_CASES["pvf01"][0], "pvf01_stacked", self.tmp_dir,
+            input_shape=cfg["input_shape"], num_classes=cfg["num_classes"])
+        ops = Counter(inspect_tflite(tflite)["ops"])
+        self.assertEqual(ops["UNIDIRECTIONAL_SEQUENCE_LSTM"], 2)
+        self.assertEqual(ops["HARD_SWISH"], 1)
+
+    def test_canonicalize_inactive_keys(self):
+        _, pvf = self._cfg("pvf01")
+        c = pvf.canonicalize({"lstm_layers": 1, "lstm_units_2": 64, "head_units": 0,
+                              "activation": "tanh", "leaky_slope": 0.3})
+        self.assertIsNone(c["lstm_units_2"])
+        self.assertIsNone(c["activation"])
+        self.assertIsNone(c["leaky_slope"])
+        _, ecg = self._cfg("ecg01")
+        self.assertIsNone(ecg.canonicalize({"activation": "relu", "leaky_slope": 0.1})["leaky_slope"])
+
+    def test_sampler_is_centered_on_reference(self):
+        """Os primeiros ~2.200 modelos sorteados respeitam o filtro e ficam em volta da referência."""
+        from python_scripts.dse.sampling import reference_cost, sample_config
+
+        for model_id, seeds in (("pvf01", 50000), ("ecg01", 2700)):
+            with self.subTest(model=model_id):
+                cfg, builder = self._cfg(model_id)
+                ref = reference_cost(cfg, builder)
+                seen = {}
+                for it in range(seeds):
+                    s = sample_config(cfg, builder, cfg["base_seed"] + it)
+                    seen.setdefault(s.hash_id, s)
+                ratios = sorted(s.cost["macs"] / ref["macs"] for s in seen.values())
+                for s in seen.values():
+                    self.assertTrue(0.3 <= s.cost["params"] / ref["params"] <= 3.5)
+                if model_id == "pvf01":
+                    self.assertEqual(len(seen), 2244)  # o espaço inteiro
+                else:
+                    self.assertGreater(len(seen), 2000)
+                median = ratios[len(ratios) // 2]
+                below = sum(r < 1 for r in ratios) / len(ratios)
+                self.assertTrue(0.8 <= median <= 1.5, f"mediana de MACs/ref = {median:.2f}")
+                self.assertGreater(below, 0.35, f"só {below:.0%} menores que a referência")
+
+
 if __name__ == "__main__":
     unittest.main()
