@@ -111,27 +111,46 @@ def build(models_dir: Path, build_dir: Path, max_arena: int) -> Path:
 
 
 def run(elf: Path, timeout: float) -> list[str]:
+    """Roda o ELF no QEMU e devolve as linhas da serial até o PROBE_DONE.
+
+    Lê o descritor cru (``os.read``) e separa as linhas aqui. Com
+    ``select`` + ``readline()`` de um arquivo com buffer, as linhas que o
+    ``readline`` já tinha puxado para o buffer não deixam o descritor legível:
+    o PROBE_DONE ficava preso ali, a QEMU parada em WFI, e cada lote só voltava
+    no timeout (900 s na memory_sweep, ~10x o tempo real).
+    """
+    import select
+    import time
+
     cmd = [_find_qemu(), "-machine", "mps2-an386", "-cpu", "cortex-m4", "-nographic",
            "-monitor", "none", "-serial", "stdio", "-kernel", str(elf)]
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
-    lines = []
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    lines: list[str] = []
+    pending = b""
     try:
         assert proc.stdout is not None
-        import selectors
-        import time
-
-        sel = selectors.DefaultSelector()
-        sel.register(proc.stdout, selectors.EVENT_READ)
+        fd = proc.stdout.fileno()
         deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if not sel.select(timeout=1.0):
+        done = False
+        while not done:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            ready, _, _ = select.select([fd], [], [], min(left, 1.0))
+            if not ready:
                 continue
-            line = proc.stdout.readline()
-            if not line:
+            chunk = os.read(fd, 65536)
+            if not chunk:
                 break
-            lines.append(line.rstrip("\n"))
-            if line.startswith("PROBE_DONE"):
-                break
+            *complete, pending = (pending + chunk).split(b"\n")
+            for raw in complete:
+                line = raw.decode(errors="replace").rstrip("\r")
+                lines.append(line)
+                if line.startswith("PROBE_DONE"):
+                    done = True
+                    break
+        if pending and not done:
+            lines.append(pending.decode(errors="replace").rstrip("\r"))
     finally:
         proc.kill()
         proc.wait()

@@ -111,6 +111,39 @@ class ArenaFormulaAgainstNordicProbe(unittest.TestCase):
         self.assertEqual(estimator.cmsis_nn_scratch_bytes(str(model)) % 16, 0)
 
 
+class ProbeSerialReader(unittest.TestCase):
+    """nordic_arena_probe.run() volta no PROBE_DONE, não no timeout."""
+
+    def test_returns_when_probe_done_arrives_with_other_lines(self):
+        from python_scripts import nordic_arena_probe
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp) / "qemu-system-arm"
+            # Tudo numa escrita só, como o printk rápido entre duas buscas; depois
+            # a QEMU fica parada (WFI) sem fechar a saída.
+            lines = "".join(f"Failed to resize buffer {i}\\r\\n" for i in range(300))
+            fake.write_text(
+                "#!/bin/sh\n"
+                f"printf '{lines}PROBE name=a status=ok used=1 min=1\\r\\nPROBE_DONE\\r\\n'\n"
+                "exec sleep 60\n"
+            )
+            fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+            old = os.environ.get("QEMU_SYSTEM_ARM")
+            os.environ["QEMU_SYSTEM_ARM"] = str(fake)
+            try:
+                start = time.monotonic()
+                out = nordic_arena_probe.run(Path(tmp) / "x.elf", timeout=30)
+                elapsed = time.monotonic() - start
+            finally:
+                if old is None:
+                    os.environ.pop("QEMU_SYSTEM_ARM", None)
+                else:
+                    os.environ["QEMU_SYSTEM_ARM"] = old
+        self.assertLess(elapsed, 10, "esperou o timeout com o PROBE_DONE já lido")
+        self.assertEqual(out[-2:], ["PROBE name=a status=ok used=1 min=1", "PROBE_DONE"])
+        self.assertEqual(len(out), 302)
+
+
 class HostNeverBlocksForever(unittest.TestCase):
     """O host não pode ficar preso numa placa que parou de ler a serial."""
 
