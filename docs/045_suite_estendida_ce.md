@@ -135,10 +135,12 @@ QEMU com o envio novo do host.
 ## Limites e pendências
 
 - **Medir nas três placas.** Os tempos de QEMU não valem como medida.
-- **`ce_lstm` (e o pvf01) não linka na Nordic.** O CMSIS-NN do NCS v3.4.0 não
-  tem `arm_lstm_unidirectional_s8`, que o kernel LSTM do tflite-micro
-  `fcc760af` chama. O resultado é `compile.sh: build_error`, registrado sem
-  parar o `run_all`. Na STM32 e na NXP ele roda como o pvf01.
+- **`ce_lstm` (e o pvf01) na Nordic.** O CMSIS-NN do NCS v3.4.0 tem o
+  `arm_lstm_unidirectional_s8`, que o kernel LSTM do tflite-micro `fcc760af`
+  chama, mas o CMake do módulo não o compila (nem o `arm_vector_sum_s8_s64`).
+  O `CMakeLists.txt` do `nrf52840-tflite-test` agora compila os dois; antes, o
+  resultado era `compile.sh: build_error`. O firmware linka e a sonda (QEMU)
+  roda os modelos na arena mínima. Falta rodar na placa.
 - **O firmware TFLM da Nordic roda sem FPU** (`# CONFIG_FPU is not set`). Para
   INT8 quase não muda nada, mas vale saber ao comparar com os modelos C, que
   ligam a FPU.
