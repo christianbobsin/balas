@@ -133,17 +133,21 @@ Requer o NCS v3.4.0 com o módulo tflite-micro do README e um QEMU ARM com
 
 ## Pendências e limites
 
-- **Validar na placa.** Rodar o `kws.toml` na nRF52840-DK pelo `run_all_benchmarks.py`. Os modelos de 1 a 60 devem rodar. Um modelo que ainda falhar responde `-2` e segue, sem travar.
+- **Validar na placa.** Rodar o `kws.toml` na nRF52840-DK pelo `run_all_benchmarks.py`. Os modelos de 1 a 60 devem rodar. Um modelo que ainda falhar em geral responde `-2` e segue; a exceção está no item sobre o `abort()` abaixo.
 - **A arena aumenta em todas as placas.** O `arena_estimated` do CSV passa a incluir o rascunho, então valores antigos e novos não são comparáveis. Alguns modelos no limite podem virar `does_not_fit`.
 - **Arena insuficiente nem sempre vira `-2`.** No TFLM do NCS v3.4.0, o
   `CalculateOpDataDepthwiseConv` (`depthwise_conv_common.cc`) não confere a
   alocação temporária do bias. Se a arena acaba exatamente ali, ele chama
   `DeallocateTempTfLiteTensor(nullptr)`, o `TFLITE_DCHECK` dispara `abort()`, e
-  a placa trava em vez de responder `-2`. A varredura achou 2 KWS em 10 mil
-  assim (depthwise 3x3 de 112 canais, it3187 e it5097). Com a arena do pipeline
-  (≥ a mínima, folga ≥ 1 KB) os dois rodam; o problema só aparece com arena
-  menor que a mínima. A sonda agora roda cada tentativa numa thread e sobrevive
-  ao `abort()` (campo `aborts`).
+  a placa trava em vez de responder `-2`. O watchdog serial do
+  `run_continuous_experiment.py` evita que o loop pare, mas o modelo sai como
+  `serial_failure` depois do timeout, e não como `runtime_failure`. Na varredura
+  de 10 mil KWS, a busca binária da sonda caiu nessa janela em 4 modelos (it3187,
+  it5097, it5982, it7715; depthwise de 80 a 112 canais). A busca testa só uns 18
+  tamanhos por modelo, então outros modelos podem ter a mesma janela. Com a
+  arena do pipeline (≥ a mínima, folga ≥ 948 B nos 9.973 medidos) todos rodam;
+  o problema só aparece com arena menor que a mínima. A sonda agora roda cada
+  tentativa numa thread e sobrevive ao `abort()` (campo `aborts`).
 - **STM32 e NXP não ganharam o dreno.** O firmware delas não tem controle de fluxo, então uma falha de `AllocateTensors()` termina em timeout de 60 s (`serial_failure`) e não em travamento.
 - **Não linkam na Nordic (NCS v3.4.0 + tflite-micro `fcc760af`):**
   - `UNIDIRECTIONAL_SEQUENCE_LSTM`: falta `arm_lstm_unidirectional_s8` no CMSIS-NN do NCS;
