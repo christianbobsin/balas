@@ -1,0 +1,59 @@
+# ===========================================================================
+# ce_lstm (DSE) — LSTM, Long Short-Term Memory (suíte estendida, E5)
+# ===========================================================================
+# Tipo de rede: LSTM, uma rede RECORRENTE. Ela lê a série temporal um passo
+# por vez e carrega entre os passos dois vetores de estado: o oculto (h, a
+# "saída" do passo) e o da célula (c, a "memória de longo prazo"). Em cada
+# passo, quatro camadas densas pequenas (as portas) olham a entrada do passo
+# e o h anterior: a de esquecimento decide o que apagar de c, a de entrada o
+# que escrever, a candidata o que seria escrito (tanh) e a de saída quanto de
+# c vira o novo h. Os mesmos pesos valem para todos os passos: poucos
+# parâmetros, mas custo proporcional ao tamanho da janela:
+#   MACs por camada = passos x 4 x unidades x (features + unidades).
+# No .tflite cada camada vira um operador INT8 UNIDIRECTIONAL_SEQUENCE_LSTM.
+#
+# Referência (configs/ce_lstm_reference.toml, = pvf01): 96 x 4 -> LSTM 32 ->
+# Dense 4; 4.941 params, 442.496 MACs.
+#
+# O que este espaço varia: janela (24 h, 12 h, 6 h a 15 min), nº de variáveis
+# de entrada, profundidade (1 a 3 LSTMs empilhadas), largura de cada camada,
+# Dense oculta opcional e horizonte da previsão. Fixos (limite do kernel int8
+# fundido do TFLM): portas sigmoid, célula tanh, unidirecional, sem peephole.
+# A restrição de MACs corta o canto caro (janela longa x 3 camadas largas),
+# que passaria de ~20 M MACs e de vários segundos por inferência na Nordic.
+#
+# Na Nordic (NCS v3.4.0) este modelo NÃO LINKA: o kernel LSTM do CMSIS-NN no
+# tflite-micro do NCS chama arm_lstm_unidirectional_s8 e arm_vector_sum_s8_s64,
+# que o CMSIS-NN do NCS não tem. O loop grava "compile.sh: build_error" e
+# segue. O pvf01 tem o mesmo problema. Na STM32 e na NXP roda normalmente
+# (docs/045_suite_estendida_ce.md).
+
+[experiment]
+name = "dse_ce_lstm"
+benchmark = "ce_lstm"
+base_seed = 72
+profiling_samples = 10
+output_csv = "artifacts/{target}/dse_ce_lstm.csv"
+output_map = "artifacts/{target}/dse_ce_lstm_map.json"
+
+[hyperparameters.grid]
+window_steps = [24, 48, 96]
+num_features = [1, 2, 4, 6, 8]
+num_layers = [1, 2, 3]
+# Largura padrão das camadas; lstm_units_i sobrescreve a camada i.
+lstm_units = [8, 16, 24, 32, 48, 64]
+lstm_units_1 = [8, 16, 24, 32, 48, 64]
+lstm_units_2 = [8, 16, 24, 32, 48, 64]
+lstm_units_3 = [8, 16, 24, 32, 48, 64]
+head_units = [0, 16, 32, 64]
+head_activation = ["relu", "relu6", "tanh", "sigmoid"]
+forecast_steps = [1, 4, 8, 16]
+unit_forget_bias = [true, false]
+weight_seed = [72]
+
+[hyperparameters.constraints]
+macs_range = [10000, 20000000]
+
+[model_specs]
+input_shape = [96, 4]
+num_classes = 4

@@ -1,0 +1,58 @@
+# ===========================================================================
+# ce_lstm (referência) — LSTM, Long Short-Term Memory (suíte estendida, E5)
+# ===========================================================================
+# Tipo de rede: LSTM, uma rede RECORRENTE. Ela lê a série temporal um passo
+# por vez e carrega entre os passos dois vetores de estado: o oculto (h, a
+# "saída" do passo) e o da célula (c, a "memória de longo prazo"). Em cada
+# passo, quatro camadas densas pequenas (as portas) olham a entrada do passo
+# e o h anterior: a de esquecimento decide o que apagar de c, a de entrada o
+# que escrever, a candidata o que seria escrito (tanh) e a de saída quanto de
+# c vira o novo h. Como os mesmos pesos são reaproveitados em todos os passos,
+# a rede tem poucos parâmetros, mas o custo cresce com o tamanho da janela:
+#   MACs por camada = passos x 4 x unidades x (features + unidades).
+# No .tflite a LSTM inteira vira um único operador INT8,
+# UNIDIRECTIONAL_SEQUENCE_LSTM, que guarda os estados na arena do TFLM.
+#
+# Esta é a configuração ORIGINAL do E5 (pvf01, previsão fotovoltaica, State
+# Grid a cada 15 min): entrada 96 x 4 (24 h x potência, irradiância,
+# temperatura e umidade) -> LSTM 32 -> Dense 4 (próxima 1 h).
+# Esperado: 4.941 params no .tflite e 442.496 MACs, idêntico ao pvf01
+# (configs/new_workloads/pvf01_reference.toml).
+#
+# Na Nordic (NCS v3.4.0) este modelo NÃO LINKA: o kernel LSTM do CMSIS-NN no
+# tflite-micro do NCS chama arm_lstm_unidirectional_s8 e arm_vector_sum_s8_s64,
+# que o CMSIS-NN do NCS não tem. O loop grava "compile.sh: build_error" e
+# segue. O pvf01 tem o mesmo problema. Na STM32 e na NXP roda normalmente
+# (docs/045_suite_estendida_ce.md).
+#
+# Builder: python_scripts/dse/builders/ce_lstm.py (precisa de tf_keras).
+# Todas as chaves do modelo estão no grid, cada uma com um valor só.
+
+[experiment]
+name = "ce_lstm_reference"
+benchmark = "ce_lstm"
+base_seed = 72
+profiling_samples = 10
+output_csv = "artifacts/{target}/ce_lstm_reference.csv"
+output_map = "artifacts/{target}/ce_lstm_reference_map.json"
+
+[hyperparameters.grid]
+# Janela de entrada: passos de tempo (96 x 15 min = 24 h) e variáveis por passo.
+window_steps = [96]
+num_features = [4]
+# Camadas LSTM empilhadas e largura (unidades) de cada uma.
+num_layers = [1]
+lstm_units = [32]
+# Dense oculta entre a LSTM e a saída (0 = sem ela) e sua ativação.
+head_units = [0]
+head_activation = ["relu"]
+# Passos previstos na saída (4 x 15 min = 1 h), regressão linear.
+forecast_steps = [4]
+# Bias da porta de esquecimento começa em 1 (padrão do Keras).
+unit_forget_bias = [true]
+# Semente dos pesos aleatórios (o balas mede custo, não acurácia).
+weight_seed = [72]
+
+[model_specs]
+input_shape = [96, 4]
+num_classes = 4

@@ -14,6 +14,8 @@ BUILDER_MAP = {
     "vibration_anomaly": "python_scripts.dse.builders.anomaly_detection",
     "pv_forecasting": "python_scripts.dse.builders.pv_forecasting",
     "object_detection": "python_scripts.dse.builders.object_detection",
+    # Suíte estendida (prefixo ce_): ver modelos_propostos.md e configs/ce_*.toml.
+    "ce_lstm": "python_scripts.dse.builders.ce_lstm",
 }
 
 def get_builder_module(benchmark_name: str) -> ModuleType:
