@@ -187,15 +187,14 @@ def _generate_tflite(config: dict, variant: str, iteration: int, hash_id: str) -
 # lógica dá ordens de grandeza acima.
 C_HOST_TOLERANCE = 1e-4
 C_HOST_WARN_TOLERANCE = 1e-3
-# Treino em que duas implementações float32 corretas (somas arredondadas de
-# jeitos diferentes) passam a discordar além de C_HOST_TOLERANCE: o treino
-# amplifica o arredondamento (SGD com lr 0,03, batch 1 e três camadas tanh, ou
-# Adam com tanh saturado). Vira aviso, não falha, se o C concordar (até
-# C_HOST_WARN_TOLERANCE) enquanto as duas ainda concordam.
+# Contra a referência que soma na ordem do C: ~30x o maior erro visto.
+C_HOST_ORDER_TOLERANCE = 1e-5
+# Treino que amplifica o arredondamento (SGD com lr 0,03, batch 1 e três camadas
+# tanh; Adam com lr alto ou tanh saturado): o C bate com a referência que soma
+# na ordem dele, mas não com a numpy. É aviso, não falha: o treino em float32
+# depende da ordem das somas, então na placa (outra libm, FMA) também vai sair
+# diferente do PC.
 MAL_CONDICIONADO = "mal_condicionado"
-# Passos em que as duas referências concordam, exigidos para aceitar um caso
-# mal condicionado: abaixo disso, o C quase não foi comparado.
-C_HOST_MIN_TRUSTED_STEPS = 8
 
 
 def _c_host_check(cmodel) -> tuple[str, float]:
@@ -214,32 +213,26 @@ def _c_host_check(cmodel) -> tuple[str, float]:
             wrong = int((run.outputs != expected).any(axis=1).sum())
             return f"difere da referência em {wrong} de {len(x)} amostras", float(np.max(np.abs(run.outputs - expected)))
         return "ok", 0.0
+    # O C soma em sequência (float32, um termo por vez, o bias primeiro); a
+    # numpy, em blocos. A referência "sequential" faz a mesma conta na ordem do
+    # C e, com -ffp-contract=off, fica a no máximo ~3e-7 dele (324 modelos,
+    # 222 bit a bit), até em treino caótico. Se o C não bate com ela, é erro de
+    # lógica; se bate, a diferença para a numpy é arredondamento amplificado.
+    same_order = cmodel.reference_factory(np.float32, "sequential")
+    in_order = np.array([same_order.step(row[:-1], int(row[-1])) for row in x])
+    err_order = float(np.max(np.abs(run.outputs - in_order)))
     reference = cmodel.reference_factory()
     expected = np.array([reference.step(row[:-1], int(row[-1])) for row in x])
     err = float(np.max(np.abs(run.outputs - expected)))
+    same_class = bool((run.outputs.argmax(axis=1) == expected.argmax(axis=1)).all())
+    if not err_order <= C_HOST_ORDER_TOLERANCE:
+        return (f"erro máximo {err_order:.3g} contra a referência na ordem de soma do C "
+                f"({err:.3g} contra a numpy; mesma classe: {same_class})"), err_order
     if err <= C_HOST_TOLERANCE:
         return "ok", err
-    same_class = bool((run.outputs.argmax(axis=1) == expected.argmax(axis=1)).all())
     if err <= C_HOST_WARN_TOLERANCE and same_class:
         return "ok_com_arredondamento", err
-    # Erro de lógica ou treino mal condicionado? Uma segunda referência float32,
-    # que só arredonda as somas de outro jeito (acumula em float64), decide.
-    # Enquanto as duas referências concordam (C_HOST_TOLERANCE), o arredondamento
-    # ainda não foi amplificado e o C tem de concordar também. Se o C só se
-    # afasta depois que as duas referências já se afastaram entre si, é o treino
-    # que é mal condicionado em float32, não o C que está errado.
-    alt_ref = cmodel.reference_factory(np.float32, np.float64)
-    alternative = np.array([alt_ref.step(row[:-1], int(row[-1])) for row in x])
-    noise = np.abs(expected - alternative).max(axis=1)
-    c_step = np.abs(run.outputs - expected).max(axis=1)
-    broken = np.flatnonzero(np.maximum.accumulate(noise) > C_HOST_TOLERANCE)
-    trusted = int(broken[0]) if broken.size else len(x)
-    c_trusted = float(c_step[:trusted].max()) if trusted else float("inf")
-    detail = (f"as duas referências float32 a {float(noise.max()):.3g} entre si; nos {trusted} "
-              f"primeiros passos, em que concordam, C a {c_trusted:.3g}")
-    if trusted < len(x) and trusted >= C_HOST_MIN_TRUSTED_STEPS and c_trusted <= C_HOST_WARN_TOLERANCE:
-        return f"{MAL_CONDICIONADO}: erro {err:.3g}; {detail}", err
-    return f"erro máximo {err:.3g} contra a referência (mesma classe: {same_class}; {detail})", err
+    return f"{MAL_CONDICIONADO}: erro {err:.3g} contra a numpy; {err_order:.3g} contra a referência na ordem do C", err
 
 
 def _generate_c(config: dict, variant: str) -> dict:
