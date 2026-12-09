@@ -257,9 +257,14 @@ def estimate_cost(config: dict, input_shape=None, num_classes=None) -> dict:
 class OdlReference:
     """MLP com o mesmo forward, backward e otimizador do C gerado."""
 
-    def __init__(self, p: dict, weights: list[np.ndarray], biases: list[np.ndarray], dtype=np.float32):
+    def __init__(self, p: dict, weights: list[np.ndarray], biases: list[np.ndarray], dtype=np.float32,
+                 accumulate=None):
         self.p = p
         self.dtype = dtype
+        # accumulate=np.float64: produtos matriz-vetor somados em float64 e
+        # arredondados para dtype. É outra implementação float32 válida, que só
+        # muda a ordem/arredondamento das somas (como o C, que soma em sequência).
+        self.accumulate = accumulate
         self.W = [w.astype(dtype).copy() for w in weights]
         self.b = [b.astype(dtype).copy() for b in biases]
         self.mask = trainable_mask(p)
@@ -309,11 +314,16 @@ class OdlReference:
             return (f(1) - a * a).astype(f)
         return (a * (f(1) - a)).astype(f)
 
+    def _matvec(self, A, v):
+        if self.accumulate is None:
+            return A @ v
+        return (A.astype(self.accumulate) @ v.astype(self.accumulate)).astype(self.dtype)
+
     def forward(self, x):
         f = self.dtype
         acts, zs = [np.asarray(x, dtype=f)], []
         for k, (W, b) in enumerate(zip(self.W, self.b)):
-            z = (W @ acts[-1] + b).astype(f)
+            z = (self._matvec(W, acts[-1]) + b).astype(f)
             zs.append(z)
             if k < len(self.W) - 1:
                 acts.append(self._act(z))
@@ -343,7 +353,7 @@ class OdlReference:
                 self.gW[k] += np.outer(delta, acts[k]).astype(f)
                 self.gb[k] += delta
             if k > first:
-                da = (self.W[k].T @ delta).astype(f)
+                da = self._matvec(self.W[k].T, delta).astype(f)
                 delta = (da * self._dact(zs[k - 1], acts[k])).astype(f)
         self.pending += 1
         if self.pending == self.p["batch_size"]:
@@ -703,5 +713,9 @@ def build_c_model(config: dict, variant_name: str, tmp_dir: Path, input_shape=No
         metrics=metrics,
         sample_pool=pool.astype(np.float32),
     )
-    cmodel.reference_factory = lambda: OdlReference(p, weights, biases)
+    # accumulate=np.float64 dá outra implementação float32 da mesma conta (somas
+    # arredondadas de outro jeito): a memory_sweep usa para separar erro de
+    # lógica de mau condicionamento do treino em float32.
+    cmodel.reference_factory = lambda dtype=np.float32, accumulate=None: OdlReference(
+        p, weights, biases, dtype=dtype, accumulate=accumulate)
     return cmodel
