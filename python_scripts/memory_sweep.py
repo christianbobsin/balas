@@ -61,6 +61,8 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 NORDIC_PRJ_CONF = REPO_ROOT / "cpp-project" / "nrf52840-tflite-test" / "prj.conf"
+# compile.sh passa -DEXTRA_CONF_FILE=model.conf quando o firmware leva modelo.
+NORDIC_MODEL_CONF = NORDIC_PRJ_CONF.with_name("model.conf")
 PROBE_MAIN_CPP = REPO_ROOT / "cpp-project" / "nordic-arena-probe" / "src" / "main.cpp"
 DEFAULT_PROBE_MAX_ARENA = 1024 * 1024  # o mps2/an386 tem 4 MB de SRAM
 DEFAULT_PROBE_BATCH_BYTES = 3 * 1024 * 1024  # 4 MB de flash no QEMU, menos o firmware
@@ -69,10 +71,20 @@ DEFAULT_PROBE_BATCH_BYTES = 3 * 1024 * 1024  # 4 MB de flash no QEMU, menos o fi
 # ---------------------------------------------------------------------------
 # Constantes lidas do firmware
 # ---------------------------------------------------------------------------
-def nordic_main_stack_bytes() -> int:
-    """CONFIG_MAIN_STACK_SIZE do firmware da Nordic (a sonda roda com pilha maior)."""
-    match = re.search(r"^CONFIG_MAIN_STACK_SIZE=(\d+)", NORDIC_PRJ_CONF.read_text(), re.M)
-    return int(match.group(1)) if match else 4096
+def nordic_main_stack_bytes(conf_files=None) -> int:
+    """CONFIG_MAIN_STACK_SIZE efetivo do firmware da Nordic com modelo.
+
+    O compile.sh monta o firmware com o prj.conf e, por cima, o model.conf
+    (EXTRA_CONF_FILE). Como no Kconfig, a última atribuição vale: hoje 4096 no
+    prj.conf e 8192 no model.conf, e o build/zephyr/.config sai com 8192. A
+    sonda roda com uma pilha maior e só mede.
+    """
+    value = 4096
+    for conf in conf_files or (NORDIC_PRJ_CONF, NORDIC_MODEL_CONF):
+        if Path(conf).exists():
+            for match in re.finditer(r"^CONFIG_MAIN_STACK_SIZE=(\d+)", Path(conf).read_text(), re.M):
+                value = int(match.group(1))
+    return value
 
 
 def probe_resolver_methods() -> set[str]:
