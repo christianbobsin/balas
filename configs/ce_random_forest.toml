@@ -57,10 +57,11 @@ threshold_dtype = ["float", "int16"]
 voting = ["majority", "proba"]
 timing_repeats = [100]
 
-[hyperparameters.constraints]
-# Nós da floresta (limite superior): corta florestas que nunca caberiam na
-# flash de nenhuma placa (~12 B por nó em tabela).
-params_range = [1, 200000]
+# Sem [hyperparameters.constraints]: o único custo conhecido antes de treinar é
+# o limite superior de nós (árvores cheias), que superestima os nós reais de 2x
+# a 33x nesta tarefa. Um corte em 200 mil nós tirava 1,2% dos sorteios, e
+# metade dessas florestas (as mais fundas) cabia na placa (memory_sweep). As
+# que não cabem viram does_not_fit depois do treino, pelo tamanho compilado.
 
 [model_specs]
 input_shape = [40]
