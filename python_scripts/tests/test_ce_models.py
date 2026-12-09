@@ -119,6 +119,35 @@ class ConfigFiles(unittest.TestCase):
         b = rf.canonicalize({"bootstrap": False, "max_samples": 1.0})
         self.assertEqual(generate_hp_hash(a), generate_hp_hash(b))
 
+    def test_space_report_distinct_count_matches_brute_force(self):
+        """CONTROL_KEYS completas: o space_report conta o mesmo que a força bruta (grid reduzido)."""
+        import itertools
+
+        from python_scripts.dse.space_report import _structures
+
+        for name in ("ce_random_forest", "ce_odl_mlp", "ce_lstm"):
+            with self.subTest(builder=name):
+                cfg = load_dse_config(str(CONFIGS / f"{name}.toml"))
+                builder = get_builder_module(name)
+                control = set(builder.CONTROL_KEYS)
+                small = {k: v[: (3 if k in control else 2)] for k, v in cfg["grid"].items()}
+                keys = sorted(small)
+                seen = set()
+                for values in itertools.product(*(small[k] for k in keys)):
+                    canon = builder.canonicalize(dict(zip(keys, values)))
+                    seen.add(json.dumps([canon.get(k) for k in keys]))
+                self.assertEqual(sum(s[2] for s in _structures(small, builder)), len(seen))
+
+    def test_space_report_runs_on_ce_tomls(self):
+        from python_scripts.dse.space_report import analyze
+
+        for name in ("ce_random_forest", "ce_odl_mlp", "ce_lstm"):
+            with self.subTest(builder=name):
+                r = analyze(CONFIGS / f"{name}.toml", samples=300, exact=False)
+                self.assertGreater(r["in_band_models"], 0)
+                self.assertEqual(set(r["fits_per_board"]), {"nordic", "stm32", "nxp"})
+                self.assertEqual(r["macs_vs_reference"] is None, name == "ce_random_forest")
+
     @unittest.skipUnless(HAS_SKLEARN, "precisa de scikit-learn")
     def test_merged_configs_build_the_same_model(self):
         """O que o canonicalize junta tem de gerar o mesmo modelo (senão o hash esconde um modelo)."""
@@ -192,6 +221,9 @@ class LstmBuilder(unittest.TestCase):
                 self.assertEqual(info["params"], est["params"])
                 self.assertEqual(macs, est["macs"])
                 self.assertEqual(Counter(info["ops"]), Counter(est["ops"]))
+                from python_scripts.dse.tflite_inspect import estimate_tflm_arena
+
+                self.assertEqual(est["arena_estimate"], estimate_tflm_arena(info), "space_report usa esta arena")
 
 
 @unittest.skipUnless(HAS_SKLEARN and HAS_GXX, "precisa de scikit-learn e g++")
@@ -241,10 +273,13 @@ class RandomForestCModel(unittest.TestCase):
     def test_arm_sections(self):
         table = self.builder.build_c_model(dict(SMALL_DATA, layout="table"), "rf", self.tmp)
         inline = self.builder.build_c_model(dict(SMALL_DATA, layout="inline"), "rf", self.tmp)
-        for cm in (table, inline):
+        for cm, layout in ((table, "table"), (inline, "inline")):
             sizes = c_models.arm_section_sizes(cm)
             self.assertGreater(sizes["flash"], cm.metrics["params"], "a floresta fica na flash")
             self.assertLess(sizes["ram"], 1024, "a floresta não pode ir para a RAM")
+            est = self.builder.estimate_cost(dict(SMALL_DATA, layout=layout))
+            self.assertEqual(est["arena_estimate"], sizes["ram"])
+            self.assertGreaterEqual(est["flash_estimate"], 0.9 * sizes["flash"], "limite superior (árvores cheias)")
 
 
 @unittest.skipUnless(HAS_SKLEARN and HAS_GXX, "precisa de scikit-learn e g++")
@@ -307,6 +342,10 @@ class OdlMlpCModel(unittest.TestCase):
                 cm = self.builder.build_c_model(dict(SMALL_DATA, **combo), "odl", self.tmp)
                 sizes = c_models.arm_section_sizes(cm)
                 self.assertEqual(sizes["ram"], cm.metrics["memory"]["total_ram"])
+                est = self.builder.estimate_cost(dict(SMALL_DATA, **combo))
+                self.assertEqual(est["arena_estimate"], sizes["ram"])
+                self.assertGreaterEqual(est["flash_estimate"], 0.9 * sizes["flash"])
+                self.assertLessEqual(est["flash_estimate"], sizes["flash"] + 2048)
 
 
 SANITIZE = ("-fsanitize=address,undefined,float-cast-overflow", "-fno-sanitize-recover=all", "-g")
