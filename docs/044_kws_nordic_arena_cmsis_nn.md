@@ -72,11 +72,41 @@ Resultados:
 
 | Onde | O quê |
 |---|---|
-| `arena_estimator/estimator.py` | `Ram:` do `stm32tflm` + `cmsis_nn_scratch_bytes()` (maior rascunho do CMSIS-NN, do `inspect_tflite`, alinhado a 16 B). Vale para todas as placas, porque todas usam CMSIS-NN. A estimativa por liveness (sem `stm32tflm`) já somava esse rascunho; só o caminho do `stm32tflm` não somava. |
+| `arena_estimator/estimator.py` | `Ram:` do `stm32tflm` + `cmsis_nn_scratch_bytes()`: o maior entre o maior rascunho do CMSIS-NN e o quanto o planner cresce com os rascunhos dentro do plano (ver "Fragmentação do planner" abaixo), alinhado a 16 B. Vale para todas as placas, porque todas usam CMSIS-NN. A estimativa por liveness (sem `stm32tflm`) já somava esse rascunho; só o caminho do `stm32tflm` não somava. |
 | `nrf52840-tflite-test/Model/model.cpp` | Sem `AllocateTensors()`, `read_input()` consome a entrada inteira (tamanho lido do flatbuffer) com `serial_discard()`. |
 | `nrf52840-tflite-test/src/main_model.cpp` | Responde `-2` quando o modelo não carregou e `-1` quando o `Invoke()` falha. |
 | `profiler/profiler.py` | `write_with_deadline()` no lugar de `write()` + `flush()`: escreve direto no descritor com `select` e vira `TimeoutError` depois de `BALAS_SERIAL_TIMEOUT_SEC` **sem progresso**. Um envio longo que está andando não falha (110 KB do VWW levam ~10 s). O `write_timeout` do pyserial não foi usado porque vale para a chamada inteira e, ao estourar, não diz quantos bytes saíram. |
 | `run_continuous_experiment.py` | `-2` vira `runtime_failure:` (determinístico, o `run_all` não repete). Watchdog (`SIGALRM`) na fase serial de cada modelo: `BALAS_MODEL_SERIAL_TIMEOUT_SEC`, padrão `BALAS_SERIAL_TIMEOUT_SEC` x (amostras + 1). |
+
+## Fragmentação do planner (achado da varredura de memória)
+
+A `python_scripts/memory_sweep.py` (doc 046) mediu na sonda os 10 mil
+primeiros sorteios do `kws.toml`. Com a primeira versão da correção
+(`stm32tflm` + maior rascunho), 5 modelos em ~1.500 ainda não passavam do
+`AllocateTensors()` na Nordic: faltavam de 84 a 1.636 B. Os cinco têm
+`LEAKY_RELU` (ativação fora do conv) e depthwise 5x5 de 128 canais
+(rascunho de 6.400 B).
+
+**Causa.** O `GreedyMemoryPlanner` do TFLM não põe os rascunhos "por cima" das
+ativações. Cada `RequestScratchBufferInArena` vira um buffer do plano, vivo só
+no próprio op. O planner ordena tudo por tamanho e encaixa no primeiro buraco.
+Com os rascunhos no meio, a ordem muda e a fragmentação pode custar mais que o
+maior rascunho. Na réplica do planner (`_graph.greedy_memory_plan`, conferida
+contra o `print_allocations` do TFLM), o plano com os rascunhos passa de
+"plano sem rascunho + maior rascunho" em +1.568, +3.584 e +3.328 B nos três
+primeiros casos.
+
+**Correção.**
+- O `inspect_tflite` guarda cada pedido de rascunho, com tamanho e op, e
+  planeja os rascunhos junto com os tensores (`planned_with_scratch_bytes`).
+- O `cmsis_nn_scratch_bytes()` passa a devolver o maior entre o maior rascunho
+  e esse crescimento do plano. O fallback por liveness faz o mesmo.
+- Validação em 204 modelos medidos (os 200 do probe e mais os 5 casos): 0
+  falhas e folga mínima de 1.028 B. Os 5 casos ficaram com sobra de 1.476 a
+  2.028 B.
+- A varredura de 10 mil com a correção está em
+  `artifacts/memory_sweep/keyword_spotting/summary.md`. A anterior, com o
+  estimador desta primeira versão, está em `.../keyword_spotting_estimador_doc044/`.
 
 ## Testes
 
