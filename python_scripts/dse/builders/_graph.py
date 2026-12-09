@@ -198,6 +198,7 @@ class GraphSpec:
         ops: list[tuple[str, list[str], str]] = []  # (op_name, inputs, output)
         sizes: dict[str, int] = {"input": int(math.prod(self.input_shape))}
         producer_op: dict[str, str] = {}
+        op_index: dict[str, int] = {}  # nó -> índice do op TFLite que ele gera
 
         for node in self.nodes[1:]:
             ins = [alias[i] for i in node.inputs]
@@ -228,6 +229,7 @@ class GraphSpec:
                 }[node.op]
 
             out = node.name
+            op_index[node.name] = len(ops)
             ops.append((op_name, ins, out))
             sizes[out] = size
             producer_op[out] = op_name
@@ -270,6 +272,7 @@ class GraphSpec:
         max_scratch = 0
         num_scratch = 0
         const_tensors = 0
+        scratch_requests = []  # (tamanho, op), como no tflite_inspect
         for node in self.nodes[1:]:
             if node.op in ("conv", "dwconv", "dense"):
                 cout = node.shape[-1]
@@ -279,18 +282,26 @@ class GraphSpec:
                     kh, kw = node.attrs["kernel"]
                     cin = self._by_name[node.inputs[0]].shape[-1]
                     if kh * kw > 1:
-                        max_scratch = max(max_scratch, 2 * cin * kh * kw * 2)
-                        num_scratch += 1
+                        scratch_requests.append((2 * cin * kh * kw * 2, op_index[node.name]))
                 elif node.op == "dwconv":
                     kh, kw = node.attrs["kernel"]
-                    max_scratch = max(max_scratch, cout * kh * kw * 2)
-                    num_scratch += 1
+                    scratch_requests.append((cout * kh * kw * 2, op_index[node.name]))
             elif node.op == "avgpool":
-                max_scratch = max(max_scratch, self._by_name[node.inputs[0]].shape[-1] * 4)
-                num_scratch += 1
+                scratch_requests.append(
+                    (self._by_name[node.inputs[0]].shape[-1] * 4, op_index[node.name])
+                )
+        num_scratch = len(scratch_requests)
+        max_scratch = max((size for size, _ in scratch_requests), default=0)
+        # O TFLM planeja os scratches junto com os tensores (AddBuffer depois
+        # deles, vivos só no próprio op); a fragmentação pode passar do maior.
+        planned_with_scratch = greedy_memory_plan(
+            [(_align16(sizes[t]), first[t], last[t]) for t in first]
+            + [(_align16(size), k, k) for size, k in scratch_requests]
+        )
         num_tensors = len(sizes) + const_tensors
         arena = tflm_arena_from_parts(
-            planned, output_channels, num_tensors, len(ops), max_scratch,
+            planned, output_channels, num_tensors, len(ops),
+            max(max_scratch, planned_with_scratch - planned),
             planning_peak=tflm_planning_peak_bytes(num_tensors, len(first), num_scratch),
         )
 
@@ -308,6 +319,7 @@ class GraphSpec:
             ),
             "output_channels": int(output_channels),
             "max_scratch_bytes": int(max_scratch),
+            "planned_with_scratch_bytes": int(planned_with_scratch),
             "arena_estimate": int(arena),
         }
 
