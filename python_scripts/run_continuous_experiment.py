@@ -1,5 +1,8 @@
 import argparse
+import contextlib
 import os
+import signal
+import threading
 from pathlib import Path
 import sys
 import time
@@ -29,6 +32,22 @@ from python_scripts.dse.tflite_inspect import inspect_tflite
 BUILD_FAILURE = "build_failure"      # builder/conversão/estimativa: determinístico
 SERIAL_FAILURE = "serial_failure"    # placa não respondeu ou respondeu inválido
 DOES_NOT_FIT = "does_not_fit"        # arena + entrada/flash estimadas não cabem na placa: determinístico
+RUNTIME_FAILURE = "runtime_failure"  # a placa avisou que o modelo não roda (ex.: AllocateTensors): determinístico
+
+# Códigos negativos que o firmware devolve no lugar do tempo (ver main_model.cpp da Nordic).
+FIRMWARE_INVOKE_FAILED = -1
+FIRMWARE_ALLOCATE_FAILED = -2
+
+
+class SerialWatchdogTimeout(Exception):
+    """A fase serial de um modelo passou do prazo total (BALAS_MODEL_SERIAL_TIMEOUT_SEC)."""
+
+
+def model_serial_timeout_sec(samples: int) -> float:
+    """Prazo total da fase serial de um modelo: o timeout de uma amostra x (amostras + 1)."""
+    per_sample = float(os.environ.get("BALAS_SERIAL_TIMEOUT_SEC", "60"))
+    default = per_sample * (samples + 1)
+    return float(os.environ.get("BALAS_MODEL_SERIAL_TIMEOUT_SEC", default))
 
 
 def resolve_fit_target(target_arg: str | None, dry_run: bool, hardware_target: str) -> str | None:
@@ -56,11 +75,39 @@ def make_profiling_samples(n_elements: int, count: int, seed: int) -> list[np.nd
 def validate_duration(value: int) -> int:
     """Rejeita respostas impossíveis (docs/001: outliers de ±160 s por dessincronização)."""
     timeout_us = float(os.environ.get("BALAS_SERIAL_TIMEOUT_SEC", "60")) * 1_000_000
+    if value == FIRMWARE_ALLOCATE_FAILED:
+        raise RuntimeError(
+            f"{RUNTIME_FAILURE}: firmware respondeu {value}: AllocateTensors() falhou na placa "
+            "(arena do firmware menor que a necessária ou operador ausente)"
+        )
     if value < 0:
         raise RuntimeError(f"{SERIAL_FAILURE}: firmware respondeu {value} (falha no Invoke ou dessincronização)")
     if value > timeout_us:
         raise RuntimeError(f"{SERIAL_FAILURE}: resposta {value} us maior que o timeout serial")
     return value
+
+
+@contextlib.contextmanager
+def serial_watchdog(timeout_sec: float):
+    """Levanta SerialWatchdogTimeout se o bloco passar de timeout_sec (SIGALRM, só Unix)."""
+    if (
+        not hasattr(signal, "SIGALRM")
+        or timeout_sec <= 0
+        or threading.current_thread() is not threading.main_thread()
+    ):
+        yield
+        return
+
+    def _expired(signum, frame):
+        raise SerialWatchdogTimeout(f"fase serial do modelo passou de {timeout_sec:.0f} s")
+
+    previous = signal.signal(signal.SIGALRM, _expired)
+    signal.setitimer(signal.ITIMER_REAL, timeout_sec)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
 
 
 def main():
@@ -276,14 +323,22 @@ def main():
                     # Atraso pós-deploy para a MCU reiniciar e estabilizar a UART
                     hardware.post_deploy_delay()
 
-                    # PASSO D: Transmite amostras via UART e mede as latências individuais
+                    # PASSO D: Transmite amostras via UART e mede as latências individuais.
+                    # O watchdog limita a fase inteira: nenhuma chamada da serial
+                    # pode prender o loop para sempre (ver write_with_deadline).
                     durations = []
-                    for sample_in in samples:
-                        try:
-                            dur_us = send_array_and_get_int(dse_cfg["serial_device"], sample_in)
-                        except Exception as exc:
-                            raise RuntimeError(f"{SERIAL_FAILURE}: {exc}") from exc
-                        durations.append(validate_duration(dur_us))
+                    try:
+                        with serial_watchdog(model_serial_timeout_sec(len(samples))):
+                            for sample_in in samples:
+                                try:
+                                    dur_us = send_array_and_get_int(dse_cfg["serial_device"], sample_in)
+                                except SerialWatchdogTimeout:
+                                    raise
+                                except Exception as exc:
+                                    raise RuntimeError(f"{SERIAL_FAILURE}: {exc}") from exc
+                                durations.append(validate_duration(dur_us))
+                    except SerialWatchdogTimeout as exc:
+                        raise RuntimeError(f"{SERIAL_FAILURE}: {exc}") from exc
 
                     avg_us = float(np.mean(durations))
                     std_us = float(np.std(durations))

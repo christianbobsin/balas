@@ -1,6 +1,7 @@
 import struct
 import argparse
 import os
+import select
 import time
 import numpy as np
 import serial
@@ -19,6 +20,64 @@ def configure_nordic_vcom(ser: serial.Serial) -> None:
     ser.dtr = True
     time.sleep(0.5)
     ser.reset_input_buffer()
+
+def write_with_deadline(ser: serial.Serial, payload: bytes, stall_timeout_sec: float = DEFAULT_SERIAL_TIMEOUT_SEC) -> None:
+    """Envia o payload e espera a fila de saída esvaziar, sem bloquear para sempre.
+
+    ``ser.flush()`` chama ``tcdrain``, que não tem timeout. Com controle de fluxo
+    por hardware (Nordic: ``rtscts``), uma placa que parou de ler deixa o CTS
+    baixo e o ``tcdrain`` espera para sempre: era o travamento "100% no deploy"
+    do KWS na Nordic (12/2026).
+
+    O prazo conta tempo SEM PROGRESSO (nenhum byte aceito pelo kernel ou saindo
+    da fila), não o envio inteiro: a entrada do VWW (110 KB) leva ~10 s a
+    115200 baud e continua funcionando. O ``write_timeout`` do pyserial não
+    serve: ele vale para a chamada toda e, se estoura no meio, não diz quantos
+    bytes saíram (reenviar dessincroniza o protocolo).
+    """
+    fd = getattr(ser, "fd", None)
+    if fd is None:  # sem descritor POSIX (Windows): comportamento antigo
+        ser.write(payload)
+        ser.flush()
+        return
+
+    view = memoryview(payload)
+    last_progress = time.monotonic()
+    while view:
+        _, ready, _ = select.select([], [fd], [], 0.05)
+        if ready:
+            try:
+                sent = os.write(fd, view)
+            except BlockingIOError:
+                sent = 0
+            if sent:
+                view = view[sent:]
+                last_progress = time.monotonic()
+                continue
+        if time.monotonic() - last_progress > stall_timeout_sec:
+            raise TimeoutError(
+                f"a placa não aceitou a entrada por {stall_timeout_sec:.0f} s "
+                f"({len(payload) - len(view)} de {len(payload)} B enviados; controle de fluxo parado)"
+            )
+
+    last_pending = None
+    while True:
+        try:
+            pending = ser.out_waiting
+        except (OSError, AttributeError, NotImplementedError, serial.SerialException):
+            return
+        if not pending:
+            return
+        if pending != last_pending:
+            last_pending = pending
+            last_progress = time.monotonic()
+        elif time.monotonic() - last_progress > stall_timeout_sec:
+            raise TimeoutError(
+                f"a placa não leu os últimos {pending} B da entrada por {stall_timeout_sec:.0f} s "
+                "(controle de fluxo parado: firmware travado ou sem ler a serial)"
+            )
+        time.sleep(0.002)
+
 
 def load_bin_dir_as_f32_list(dir_path):
     """
@@ -60,9 +119,8 @@ def send_array_and_get_int(port_name, array: np.ndarray) -> int:
         rtscts=os.environ.get("BALAS_TARGET") == "nordic",
     ) as ser:
         configure_nordic_vcom(ser)
-        # Send the array as raw bytes
-        ser.write(array.tobytes())
-        ser.flush()
+        # Send the array as raw bytes (com prazo: ver write_with_deadline)
+        write_with_deadline(ser, array.tobytes())
 
         # Read 4 bytes for signed int32
         resp_bytes = ser.read(4)
@@ -113,8 +171,7 @@ def send_random_input_and_get_result(model_path: str, serial_port: str) -> int:
     ) as ser:
         configure_nordic_vcom(ser)
         # Send payload
-        ser.write(payload)
-        ser.flush()
+        write_with_deadline(ser, payload)
 
         # Wait for 1 integer (4 bytes, little-endian)
         resp = ser.read(4)
