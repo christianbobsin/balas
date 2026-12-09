@@ -62,7 +62,7 @@ Avisos não reprovam o modelo:
 - pilha acima de 75%;
 - ODL com diferença só de arredondamento (até 1e-3, mesma classe; ver abaixo);
 - ODL com treino mal condicionado em float32 (`treino_mal_condicionado_em_float32`, ver abaixo);
-- TFLM que aborta numa arena menor que a mínima (`tflm_aborta_com_arena_insuficiente`, ver abaixo);
+- TFLM que aborta ou derruba a CPU numa arena menor que a mínima (`tflm_trava_com_arena_insuficiente`, ver abaixo);
 - `estimate_cost` subestimando a RAM ou a flash real de um modelo C. Isso afeta
   só o `space_report`, porque o loop usa o arm-g++.
 
@@ -109,20 +109,22 @@ modelos gerados que ainda não foram medidos vão direto para a sonda.
 - A sonda mede o TFLM da **Nordic**. O STM32 e o NXP usam outras versões do
   TFLM/CMSIS-NN, e a arena mínima deles pode diferir em algumas centenas de
   bytes.
-- `UNIDIRECTIONAL_SEQUENCE_LSTM` (ce_lstm, pvf01) e `BATCH_MATMUL` (ecg01) não
-  linkam com o CMSIS-NN do NCS v3.4.0 (doc 044). Esses modelos só passam pelas
-  checagens da geração e aparecem como "pulados" na sonda.
+- `UNIDIRECTIONAL_SEQUENCE_LSTM` (ce_lstm, pvf01) e `BATCH_MATMUL` (ecg01)
+  precisam de três fontes que os módulos do NCS v3.4.0 não compilam; a sonda e
+  o firmware da Nordic os acrescentam no `CMakeLists.txt` (doc 044). Um modelo
+  com op que a sonda não registra aparece como "pulado".
 - **Pilha:** cada tentativa (`AllocateTensors` e, na arena mínima, `Invoke`)
   roda numa thread nova da sonda, e `stack_used` é a maior marca d'água
   (`k_thread_stack_space_get`) entre as tentativas do modelo. No KWS deu
   1.264 B, contra 8.192 B da main da Nordic. A main do firmware real tem frames
   próprios (serial, profiler) que a sonda não tem.
-- **`abort()` do TFLM:** com arena menor que a mínima, o TFLM do NCS pode
-  abortar em vez de devolver erro (doc 044). A sonda devolve o controle ao
-  kernel no `k_sys_fatal_error_handler`, conta a tentativa como falha de
-  alocação e segue a busca. O modelo ganha o aviso
-  `tflm_aborta_com_arena_insuficiente`. Antes disso, esses modelos saíam como
-  `sonda_no_output`.
+- **TFLM que trava:** com arena menor que a mínima, o TFLM do NCS pode abortar
+  (depthwise com bias) ou derrubar a CPU com um bus fault (Prepare da LSTM) em
+  vez de devolver erro (doc 044). A sonda devolve o controle ao kernel no
+  `k_sys_fatal_error_handler`, conta a tentativa como falha de alocação e segue
+  a busca (campos `aborts` e `faults`). O modelo ganha o aviso
+  `tflm_trava_com_arena_insuficiente`. Antes disso, esses modelos saíam como
+  `sonda_no_output` ou travavam o lote até o timeout.
 - **ODL:** o C soma em sequência (float32, um termo por vez, o bias primeiro) e
   o numpy, em blocos. A checagem compara o C com uma referência que faz a mesma
   conta na ordem de soma do C (`accumulate="sequential"`). Como o `run_on_host`
