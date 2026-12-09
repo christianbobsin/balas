@@ -269,9 +269,15 @@ def flatten_forest(forest, n_classes: int, threshold_dtype: str) -> dict:
 
 
 def _quantize_features(x: np.ndarray) -> np.ndarray:
-    """Mesma conta do C: floor(x * 32767) em float32, saturado em int16."""
+    """Mesma conta do C: floor(x * 32767) em float32, saturado em int16.
+
+    NaN vira -32768, como no C (as comparações com NaN são falsas): sem isso, o
+    cast de NaN para int16_t seria comportamento indefinido na placa.
+    """
     q = np.floor(x.astype(np.float32) * np.float32(INT16_SCALE))
-    return np.clip(q, -32768, 32767).astype(np.int32)
+    with np.errstate(invalid="ignore"):
+        q = np.where(q > 32767, 32767, np.where(q >= -32768, q, -32768))
+    return q.astype(np.int32)
 
 
 def reference_predict(flat: dict, x: np.ndarray, p: dict) -> tuple[np.ndarray, np.ndarray]:
@@ -462,7 +468,8 @@ def generate_sources(flat: dict, p: dict) -> tuple[str, str, str]:
     if thr_is_int:
         convert = (
             "        float q = __builtin_floorf(g_input[i] * RF_INT16_SCALE);\n"
-            "        q = q > 32767.0f ? 32767.0f : (q < -32768.0f ? -32768.0f : q);\n"
+            "        // Satura em int16; NaN falha nas duas comparações e vira -32768.\n"
+            "        q = q > 32767.0f ? 32767.0f : (q >= -32768.0f ? q : -32768.0f);\n"
             "        g_features[i] = static_cast<rf_feature_t>(q);"
         )
     else:
