@@ -55,12 +55,13 @@ O script roda o `build_c_model`. Em seguida:
 | `op_sem_resolver_map` | Op que o gerador de firmware não sabe registrar. |
 | `invoke_no_pc_falhou` | O `.tflite` não roda nem no PC. |
 | `build_failure` | Erro no build/quantização ou no `build_c_model`. Inclui um modelo que derruba o processo de geração duas vezes sozinho. |
-| `c_diferente_da_referencia` | O modelo C erra contra a referência: RF com qualquer diferença; ODL com mais de 1e-3, ou com a classe prevista mudando. |
+| `c_diferente_da_referencia` | O modelo C erra contra a referência: RF com qualquer diferença; ODL com mais de 1e-3, ou com a classe prevista mudando, fora dos casos mal condicionados (ver abaixo). |
 
 Avisos não reprovam o modelo:
 
 - pilha acima de 75%;
 - ODL com diferença só de arredondamento (até 1e-3, mesma classe; ver abaixo);
+- ODL com treino mal condicionado em float32 (`treino_mal_condicionado_em_float32`, ver abaixo);
 - `estimate_cost` subestimando a RAM ou a flash real de um modelo C. Isso afeta
   só o `space_report`, porque o loop usa o arm-g++.
 
@@ -121,3 +122,17 @@ modelos gerados que ainda não foram medidos vão direto para a sonda.
   ~2e-5 após ~30 passos e a classe prevista é a mesma em 300 de 300 passos.
   Por isso a tolerância é 1e-4, e entre 1e-4 e 1e-3 com a mesma classe conta
   como aviso.
+- **ODL mal condicionado:** com lr alto, batch 1 e tanh (SGD com lr 0,03 e três
+  camadas, ou Adam com tanh saturado), duas implementações float32 corretas da
+  mesma conta, que só arredondam as somas de jeitos diferentes, já terminam a
+  mais de 1e-3 uma da outra (até 0,38 em 64 passos). Nesses casos, a checagem
+  roda uma segunda referência, que acumula os produtos em float64 e arredonda
+  para float32, e olha só os passos em que as duas referências ainda concordam
+  (até 1e-4). Se ali o C também concorda (até 1e-3) e são pelo menos 8 passos,
+  é aviso; senão, falha. Bugs injetados no C (derivada da tanh ou da sigmoid
+  errada) falham já nesses primeiros passos, inclusive nos modelos mal
+  condicionados.
+- **tanh/exp:** o `np.tanh` e o `np.exp` do numpy em float32 erram o último bit
+  em ~1/3 das entradas. A `tanhf`/`expf` da libm, que o C usa, quase nunca.
+  A referência do ODL calcula em float64 e arredonda; antes disso, Adam com tanh
+  saturado deixava o C a até 0,535 da referência.

@@ -1,5 +1,6 @@
 """Testes das partes puras do python_scripts/memory_sweep.py (sem TF, sem QEMU)."""
 
+import importlib.util
 import sys
 import tempfile
 import unittest
@@ -65,6 +66,71 @@ class Classify(unittest.TestCase):
         record = {"iteration": 0, "status": "ok", "kind": "c", "host_check": "ok", "ram_est": 9, "ram_arm": 10,
                   "flash_est": 100, "flash_arm": 90}
         self.assertEqual(ms.classify(record, 4096), ([], ["ram_subestimada_pelo_estimate_cost"]))
+
+
+@unittest.skipUnless(importlib.util.find_spec("python_scripts.dse.c_models"), "branch sem modelos C")
+class OdlHostCheck(unittest.TestCase):
+    """_c_host_check: bug de lógica falha; treino mal condicionado em float32 vira aviso."""
+
+    N = 64
+
+    def _check(self, c_out, ref_out, alt_out):
+        from unittest import mock
+
+        import numpy as np
+
+        class Ref:
+            def __init__(self, rows):
+                self.rows, self.i = rows, 0
+
+            def step(self, x, label):
+                self.i += 1
+                return self.rows[self.i - 1]
+
+        class Model:
+            sample_pool = np.zeros((self.N, 3), dtype=np.float32)
+
+            @staticmethod
+            def reference_factory(dtype=np.float32, accumulate=None):
+                return Ref(ref_out if accumulate is None else alt_out)
+
+        ms._W["tmp"] = Path(tempfile.mkdtemp())
+        run = mock.Mock(outputs=np.asarray(c_out, dtype=np.float32))
+        with mock.patch("python_scripts.dse.c_models.run_on_host", return_value=run):
+            return ms._c_host_check(Model())
+
+    def _rows(self, start=None, value=0.0):
+        import numpy as np
+
+        rows = np.tile(np.array([0.7, 0.3], dtype=np.float32), (self.N, 1))
+        if start is not None:
+            rows[start:, 0] += value
+        return rows
+
+    def test_ill_conditioned_training_is_a_warning(self):
+        # As duas referências float32 se afastam a partir do passo 20; o C só no 30.
+        verdict, err = self._check(self._rows(30, 0.05), self._rows(), self._rows(20, 0.02))
+        self.assertTrue(verdict.startswith(ms.MAL_CONDICIONADO), verdict)
+        self.assertAlmostEqual(err, 0.05, places=5)
+        record = {"kind": "c", "status": "ok", "host_check": verdict, "fits": {}}
+        self.assertEqual(ms.classify(record, 8192)[0], [])
+        self.assertIn("treino_mal_condicionado_em_float32", ms.classify(record, 8192)[1])
+
+    def test_logic_bug_fails_even_when_ill_conditioned(self):
+        # O C já erra no passo 1, quando as duas referências ainda concordam.
+        verdict, _ = self._check(self._rows(1, 0.05), self._rows(), self._rows(20, 0.02))
+        self.assertTrue(verdict.startswith("erro máximo"), verdict)
+
+    def test_error_on_well_conditioned_training_fails(self):
+        verdict, _ = self._check(self._rows(40, 0.05), self._rows(), self._rows())
+        self.assertTrue(verdict.startswith("erro máximo"), verdict)
+
+    def test_too_few_trusted_steps_fail(self):
+        verdict, _ = self._check(self._rows(5, 0.05), self._rows(), self._rows(3, 0.02))
+        self.assertTrue(verdict.startswith("erro máximo"), verdict)
+
+    def test_small_difference_is_ok(self):
+        self.assertEqual(self._check(self._rows(10, 5e-5), self._rows(), self._rows())[0], "ok")
 
 
 class Batches(unittest.TestCase):

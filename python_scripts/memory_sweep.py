@@ -187,6 +187,14 @@ def _generate_tflite(config: dict, variant: str, iteration: int, hash_id: str) -
 # lógica dá ordens de grandeza acima.
 C_HOST_TOLERANCE = 1e-4
 C_HOST_WARN_TOLERANCE = 1e-3
+# Treino em que duas implementações float32 corretas (somas arredondadas de
+# jeitos diferentes) já terminam a mais de C_HOST_WARN_TOLERANCE uma da outra:
+# SGD com lr 0,03, batch 1 e três camadas tanh, ou Adam com tanh saturado. Vira
+# aviso, não falha, se o C concordar enquanto as duas ainda concordam.
+MAL_CONDICIONADO = "mal_condicionado"
+# Passos em que as duas referências concordam, exigidos para aceitar um caso
+# mal condicionado: abaixo disso, o C quase não foi comparado.
+C_HOST_MIN_TRUSTED_STEPS = 8
 
 
 def _c_host_check(cmodel) -> tuple[str, float]:
@@ -213,7 +221,25 @@ def _c_host_check(cmodel) -> tuple[str, float]:
     same_class = bool((run.outputs.argmax(axis=1) == expected.argmax(axis=1)).all())
     if err <= C_HOST_WARN_TOLERANCE and same_class:
         return "ok_com_arredondamento", err
-    return f"erro máximo {err:.3g} contra a referência (mesma classe: {same_class})", err
+    # Erro de lógica ou treino mal condicionado? Uma segunda referência float32,
+    # que só arredonda as somas de outro jeito (acumula em float64), decide.
+    # Enquanto as duas referências concordam (C_HOST_TOLERANCE), o arredondamento
+    # ainda não foi amplificado e o C tem de concordar também. Se o C só se
+    # afasta depois que as duas referências já se afastaram entre si, é o treino
+    # que é mal condicionado em float32, não o C que está errado.
+    alt_ref = cmodel.reference_factory(np.float32, np.float64)
+    alternative = np.array([alt_ref.step(row[:-1], int(row[-1])) for row in x])
+    noise = np.abs(expected - alternative).max(axis=1)
+    c_step = np.abs(run.outputs - expected).max(axis=1)
+    broken = np.flatnonzero(np.maximum.accumulate(noise) > C_HOST_TOLERANCE)
+    trusted = int(broken[0]) if broken.size else len(x)
+    c_trusted = float(c_step[:trusted].max()) if trusted else float("inf")
+    detail = (f"as duas referências float32 a {float(noise.max()):.3g} entre si; nos {trusted} "
+              f"primeiros passos, em que concordam, C a {c_trusted:.3g}")
+    if (noise.max() > C_HOST_WARN_TOLERANCE and trusted >= C_HOST_MIN_TRUSTED_STEPS
+            and c_trusted <= C_HOST_WARN_TOLERANCE):
+        return f"{MAL_CONDICIONADO}: erro {err:.3g}; {detail}", err
+    return f"erro máximo {err:.3g} contra a referência (mesma classe: {same_class}; {detail})", err
 
 
 def _generate_c(config: dict, variant: str) -> dict:
@@ -343,6 +369,8 @@ def classify(record: dict, stack_limit: int) -> tuple[list[str], list[str]]:
     host_check = record.get("host_check", "ok")
     if host_check == "ok_com_arredondamento":
         warnings.append("c_difere_da_referencia_só_no_arredondamento")
+    elif host_check.startswith(MAL_CONDICIONADO):
+        warnings.append("treino_mal_condicionado_em_float32")
     elif host_check != "ok":
         failures.append("c_diferente_da_referencia")
     if record.get("kind") == "c":
