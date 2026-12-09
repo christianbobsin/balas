@@ -351,10 +351,11 @@ def classify(record: dict, stack_limit: int) -> tuple[list[str], list[str]]:
             failures.append("pilha_acima_da_main_da_nordic")
         elif stack > 0.75 * stack_limit:
             warnings.append("pilha_acima_de_75%_da_main_da_nordic")
-    elif probe_status in ("no_output", "build_failure"):
-        failures.append(f"sonda_{probe_status}")
     elif probe_status == "alloc_fail_at_max":
         (failures if fits_somewhere else warnings).append("arena_maior_que_o_maximo_da_sonda")
+    elif probe_status is not None:
+        # no_output, build_failure, probe_error ou qualquer status desconhecido.
+        failures.append(f"sonda_{probe_status}")
     return failures, warnings
 
 
@@ -558,6 +559,8 @@ def main() -> int:
     parser.add_argument("--keep-models", action="store_true", help="Guarda todos os .tflite (padrão: só os que falharam).")
     parser.add_argument("--tasks-per-worker", type=int, default=40,
                         help="Recria o processo de geração a cada N modelos (o TF acumula memória).")
+    parser.add_argument("--summary-only", action="store_true",
+                        help="Só refaz summary.json/summary.md a partir do results.jsonl de --out.")
     args = parser.parse_args()
 
     os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
@@ -610,6 +613,13 @@ def main() -> int:
         (out / "summary.json").write_text(json.dumps(summary, indent=1, default=str))
         write_markdown(summary, out / "summary.md")
         return summary
+
+    if args.summary_only:
+        results_file.close()
+        summary = write_summary()
+        print(f"[memory_sweep] relatório refeito: {len(summary['failures'])} com falha em "
+              f"{summary['iterations']} iterações; {out / 'summary.md'}", flush=True)
+        return 1 if summary["failures"] else 0
 
     # --- Sorteio (no processo principal, na ordem do loop) -------------------
     seen = {r["hash"] for it, r in records.items() if r.get("status") not in ("duplicate", "sampling_failure")}

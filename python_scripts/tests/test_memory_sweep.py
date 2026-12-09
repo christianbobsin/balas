@@ -38,6 +38,7 @@ class Classify(unittest.TestCase):
         cases = {
             "invoke_falhou_na_sonda": _ok_tflite(probe={"status": "ok", "min": 1, "pipeline_ok": 1, "invoke": 1}),
             "sonda_no_output": _ok_tflite(probe={"status": "no_output"}),
+            "sonda_probe_error": _ok_tflite(probe={"status": "probe_error", "error": "x"}),
             "op_sem_resolver_map": _ok_tflite(unmapped_ops=["FOO"]),
             "invoke_no_pc_falhou": _ok_tflite(host_invoke="RuntimeError: x"),
             "build_failure": {"iteration": 0, "status": "build_failure"},
