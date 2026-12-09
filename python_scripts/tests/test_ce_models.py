@@ -119,6 +119,42 @@ class ConfigFiles(unittest.TestCase):
         b = rf.canonicalize({"bootstrap": False, "max_samples": 1.0})
         self.assertEqual(generate_hp_hash(a), generate_hp_hash(b))
 
+    @unittest.skipUnless(HAS_SKLEARN, "precisa de scikit-learn")
+    def test_merged_configs_build_the_same_model(self):
+        """O que o canonicalize junta tem de gerar o mesmo modelo (senão o hash esconde um modelo)."""
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        pairs = {
+            "ce_random_forest": (
+                dict(SMALL_DATA, n_estimators=3, max_depth=6, min_samples_leaf=5, min_samples_split=2),
+                dict(SMALL_DATA, n_estimators=3, max_depth=6, min_samples_leaf=5, min_samples_split=10),
+            ),
+            "ce_odl_mlp": (
+                dict(SMALL_DATA, hidden_layers=0, activation="relu", trainable="all", pretrain_epochs=1),
+                dict(SMALL_DATA, hidden_layers=0, activation="tanh", trainable="last", pretrain_epochs=1),
+            ),
+        }
+        for name, (a, b) in pairs.items():
+            with self.subTest(builder=name):
+                builder = get_builder_module(name)
+                self.assertEqual(generate_hp_hash(builder.canonicalize(a)), generate_hp_hash(builder.canonicalize(b)))
+                ma = builder.build_c_model(a, "a", tmp)
+                mb = builder.build_c_model(b, "b", tmp)
+                self.assertEqual(ma.data_h, mb.data_h)
+                x = ma.sample_pool[:50]
+                if hasattr(ma, "reference"):
+                    np.testing.assert_array_equal(ma.reference(x), mb.reference(x))
+                else:  # ODL: a mesma sequência de passos de treino dá as mesmas saídas
+                    ra, rb = ma.reference_factory(), mb.reference_factory()
+                    for row in x:
+                        np.testing.assert_array_equal(ra.step(row[:-1], int(row[-1])), rb.step(row[:-1], int(row[-1])))
+                for key, value in ma.metrics.items():
+                    if isinstance(value, float):
+                        self.assertEqual(value, mb.metrics[key], key)
+        rf = get_builder_module("ce_random_forest")
+        kept = [rf.canonicalize({"min_samples_leaf": 2, "min_samples_split": s})["min_samples_split"] for s in (2, 4, 5, 10)]
+        self.assertEqual(kept, [None, None, 5, 10])
+
 
 @unittest.skipUnless(HAS_TF_KERAS, "ce_lstm precisa de tf_keras")
 class LstmBuilder(unittest.TestCase):
