@@ -26,6 +26,7 @@ artifacts/nxp/
 artifacts/stm32/
 artifacts/nordic/
 artifacts/dryrun/
+artifacts/memory_sweep/
 artifacts/*_dryrun.*
 assets/*.zip
 assets/*.crdownload
