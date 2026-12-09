@@ -1,0 +1,114 @@
+# ===========================================================================
+# ce_odl_mlp (referência) — ODL-MLP, On-Device Learning (suíte estendida, E2b)
+# ===========================================================================
+# Tipo de rede: MLP (Multi-Layer Perceptron) TREINADO NO DISPOSITIVO.
+#
+# O MLP é a rede neural mais simples: camadas densas em sequência. Cada
+# neurônio faz a soma ponderada de todas as saídas da camada anterior, soma
+# um bias e aplica uma ativação (relu, tanh...). A última camada tem um
+# neurônio por classe, e o softmax transforma as saídas em probabilidades.
+#
+# ODL (On-Device Learning) quer dizer que o microcontrolador não só usa a
+# rede: ele também a TREINA, com os dados que chegam. Nos outros benchmarks
+# a rede é treinada no PC e a placa só faz a inferência (forward). Aqui,
+# cada amostra que chega à placa vem com o rótulo certo, e a placa faz um
+# passo de treino completo:
+#   1. forward: calcula a saída, como numa inferência;
+#   2. backward (backpropagation): calcula o erro (loss) e, da saída para a
+#      entrada, o gradiente de cada peso (quanto mudar o peso reduz o erro);
+#   3. atualização: peso -= learning_rate x gradiente (SGD), ou uma variante
+#      com memória (momentum, Adam).
+# Isso custa ~3x as MACs da inferência, é em float32 (o gradiente não cabe
+# em INT8 sem truques) e precisa de RAM para os pesos (que mudam, então saem
+# da flash), as ativações guardadas no forward, os gradientes e o estado do
+# otimizador. Com trainable = "last", só a última camada aprende (as outras
+# ficam congeladas na flash), o que corta RAM e tempo.
+#
+# Métricas (como pede o E2b): o CSV guarda o tempo de UM passo de treino por
+# amostra; o map JSON guarda a acurácia antes e depois de device_updates
+# atualizações (simuladas no PC com a MESMA conta em float32 do C, testada
+# contra o C), as MACs por passo e o pico de memória separado em pesos,
+# ativações, gradientes e estado do otimizador.
+#
+# Como funciona no balas: o builder treina a rede um pouco no PC
+# (pretrain_epochs, a "fábrica"), gera C++ com os pesos e o treino, e a placa
+# continua aprendendo com as amostras enviadas pelo loop. A entrada de cada
+# amostra = 40 features + o rótulo (como float). Os pesos ficam em variáveis
+# globais: o aprendizado sobrevive entre amostras (inclusive na STM32, que
+# recria o MyModel a cada amostra).
+#
+# Dados: TON_IoT (40 features, 10 classes), sintético por padrão. Ver
+# ~/Desktop/bolsa-embarcados/guia-download-ton-iot.md para o real.
+#
+# Configuração de referência: o E2b (S242 Tran et al., S253 Fusco et al.,
+# MLP com TON_IoT) não publica a arquitetura. Esta é uma escolha documentada:
+# 40 -> 32 -> 16 -> 10, relu, SGD (lr 0,003), batch 1, todas as camadas
+# treináveis, 20 épocas de pré-treino com metade dos dados de treino.
+# Com ela, a acurácia (sintético) vai de 0,803 a 0,815 em 1.000
+# atualizações. Com lr 0,01 ela cai para 0,792 e com 0,03 para 0,674:
+# depois do pré-treino, passos grandes com uma amostra por vez atrapalham.
+#
+# Builder: python_scripts/dse/builders/ce_odl_mlp.py (numpy).
+# Todas as chaves do modelo estão no grid, cada uma com um valor só.
+
+[experiment]
+name = "ce_odl_mlp_reference"
+benchmark = "ce_odl_mlp"
+base_seed = 72
+# Cada amostra é um passo de treino na placa, em sequência.
+profiling_samples = 50
+output_csv = "artifacts/{target}/ce_odl_mlp_reference.csv"
+output_map = "artifacts/{target}/ce_odl_mlp_reference_map.json"
+
+[hyperparameters.grid]
+# --- Dados (definem a tarefa) ---
+dataset = ["synthetic"]
+ton_iot_target = ["type"]
+num_features = [40]
+num_classes = [10]
+data_samples = [20000]
+data_informative = [12]
+data_class_sep = [2.0]
+data_label_noise = [0.01]
+data_test_fraction = [0.25]
+data_seed = [72]
+
+# --- Rede ---
+# Camadas ocultas e largura padrão; hidden_units_i sobrescreve a camada i.
+hidden_layers = [2]
+hidden_units = [32]
+hidden_units_1 = [32]
+hidden_units_2 = [16]
+# "relu", "leaky_relu", "tanh" ou "sigmoid".
+activation = ["relu"]
+# Inclinação da leaky_relu para x < 0 (só com activation = "leaky_relu").
+leaky_slope = [0.1]
+# Inicialização dos pesos: "he" (boa para relu) ou "xavier" (tanh/sigmoid).
+weight_init = ["he"]
+init_seed = [72]
+
+# --- Treino no dispositivo ---
+# "all" (todas as camadas aprendem) ou "last" (só a de saída).
+trainable = ["all"]
+# "cross_entropy" (softmax + entropia cruzada) ou "mse" (erro quadrático
+# sobre o softmax).
+loss = ["cross_entropy"]
+# "sgd", "momentum" ou "adam" (os dois últimos guardam estado por peso).
+optimizer = ["sgd"]
+learning_rate = [0.003]
+momentum = [0.9]
+adam_beta1 = [0.9]
+adam_beta2 = [0.999]
+adam_eps = [1e-7]
+# Amostras acumuladas antes de atualizar os pesos (1 = atualiza a cada uma).
+batch_size = [1]
+# Pré-treino no PC antes de gravar a placa (0 = pesos aleatórios) e a
+# fração dos dados de treino usada nele (o resto vira o fluxo da placa).
+pretrain_epochs = [20]
+pretrain_fraction = [0.5]
+# Atualizações simuladas no PC para a métrica "acurácia após N atualizações".
+device_updates = [1000]
+
+[model_specs]
+input_shape = [40]
+num_classes = 10

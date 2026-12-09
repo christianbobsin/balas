@@ -1,0 +1,69 @@
+# ===========================================================================
+# ce_odl_mlp — ODL-MLP, On-Device Learning (suíte estendida, E2b), espaço de DSE
+# ===========================================================================
+# Tipo de rede: MLP (camadas densas em sequência) TREINADO NO DISPOSITIVO.
+# A placa não só usa a rede: a cada amostra (features + rótulo) ela faz um
+# passo de treino, isto é, forward (a inferência), backward (gradiente de
+# cada peso por backpropagation) e atualização dos pesos (SGD, momentum ou
+# Adam), em float32. Custa ~3x as MACs da inferência e precisa de RAM para
+# pesos treináveis, ativações, gradientes e estado do otimizador.
+# Explicação completa em ce_odl_mlp_reference.toml.
+#
+# Custo: "macs" = MACs de um passo de treino (forward + backward +
+# atualização); "params" = pesos da rede. A RAM e a flash vêm das seções do
+# código compilado com o arm-none-eabi-gcc. Acurácia antes e depois de
+# device_updates atualizações e a memória por parte vão para o map JSON.
+
+[experiment]
+name = "dse_ce_odl_mlp"
+benchmark = "ce_odl_mlp"
+base_seed = 72
+profiling_samples = 50
+output_csv = "artifacts/{target}/dse_ce_odl_mlp.csv"
+output_map = "artifacts/{target}/dse_ce_odl_mlp_map.json"
+
+[hyperparameters.grid]
+# --- Dados ---
+dataset = ["synthetic"]
+ton_iot_target = ["type"]
+num_features = [40]
+num_classes = [10]
+data_samples = [20000]
+data_informative = [12]
+data_class_sep = [2.0]
+data_label_noise = [0.01]
+data_test_fraction = [0.25]
+data_seed = [72]
+
+# --- Rede ---
+hidden_layers = [0, 1, 2, 3]
+hidden_units = [8, 16, 32, 64]
+hidden_units_1 = [8, 16, 32, 64, 128]
+hidden_units_2 = [8, 16, 32, 64]
+hidden_units_3 = [8, 16, 32]
+activation = ["relu", "leaky_relu", "tanh", "sigmoid"]
+leaky_slope = [0.01, 0.1]
+weight_init = ["he", "xavier"]
+init_seed = [72]
+
+# --- Treino no dispositivo ---
+trainable = ["all", "last"]
+loss = ["cross_entropy", "mse"]
+optimizer = ["sgd", "momentum", "adam"]
+learning_rate = [0.001, 0.003, 0.01, 0.03]
+momentum = [0.9]
+adam_beta1 = [0.9]
+adam_beta2 = [0.999]
+adam_eps = [1e-7]
+batch_size = [1, 4, 8, 16]
+pretrain_epochs = [0, 5, 20]
+pretrain_fraction = [0.5]
+device_updates = [1000]
+
+[hyperparameters.constraints]
+# MACs de um passo de treino: corta redes que levariam segundos por amostra.
+macs_range = [100, 2000000]
+
+[model_specs]
+input_shape = [40]
+num_classes = 10
