@@ -75,11 +75,12 @@ class Classify(unittest.TestCase):
 
 @unittest.skipUnless(importlib.util.find_spec("python_scripts.dse.c_models"), "branch sem modelos C")
 class OdlHostCheck(unittest.TestCase):
-    """_c_host_check: bug de lógica falha; treino mal condicionado em float32 vira aviso."""
+    """_c_host_check: bug de lógica falha; arredondamento amplificado pelo treino vira aviso."""
 
     N = 64
 
-    def _check(self, c_out, ref_out, alt_out):
+    def _check(self, c_out, ref_out, order_out):
+        """order_out: a referência que soma na ordem do C ("sequential")."""
         from unittest import mock
 
         import numpy as np
@@ -97,7 +98,7 @@ class OdlHostCheck(unittest.TestCase):
 
             @staticmethod
             def reference_factory(dtype=np.float32, accumulate=None):
-                return Ref(ref_out if accumulate is None else alt_out)
+                return Ref(ref_out if accumulate is None else order_out)
 
         ms._W["tmp"] = Path(tempfile.mkdtemp())
         run = mock.Mock(outputs=np.asarray(c_out, dtype=np.float32))
@@ -113,35 +114,37 @@ class OdlHostCheck(unittest.TestCase):
         return rows
 
     def test_ill_conditioned_training_is_a_warning(self):
-        # As duas referências float32 se afastam a partir do passo 20; o C só no 30.
-        verdict, err = self._check(self._rows(30, 0.05), self._rows(), self._rows(20, 0.02))
+        # memory_sweep it2605 (Adam, lr 0,03, batch 1): o C bate bit a bit com a
+        # referência na ordem dele e fica a 0,165 da numpy.
+        verdict, err = self._check(self._rows(1, 0.165), self._rows(), self._rows(1, 0.165))
         self.assertTrue(verdict.startswith(ms.MAL_CONDICIONADO), verdict)
-        self.assertAlmostEqual(err, 0.05, places=5)
+        self.assertAlmostEqual(err, 0.165, places=5)
         record = {"kind": "c", "status": "ok", "host_check": verdict, "fits": {}}
         self.assertEqual(ms.classify(record, 8192)[0], [])
         self.assertIn("treino_mal_condicionado_em_float32", ms.classify(record, 8192)[1])
 
-    def test_mild_amplification_is_a_warning(self):
-        # memory_sweep it1906: as referências só se afastam 5e-4, mas o C (que
-        # concordou até ali) termina a 3e-3.
-        verdict, _ = self._check(self._rows(40, 3e-3), self._rows(), self._rows(30, 5e-4))
-        self.assertTrue(verdict.startswith(ms.MAL_CONDICIONADO), verdict)
+    def test_mild_amplification_is_rounding(self):
+        verdict, _ = self._check(self._rows(40, 3e-4), self._rows(), self._rows(40, 3e-4))
+        self.assertEqual(verdict, "ok_com_arredondamento")
 
-    def test_logic_bug_fails_even_when_ill_conditioned(self):
-        # O C já erra no passo 1, quando as duas referências ainda concordam.
+    def test_logic_bug_fails(self):
+        # O C não bate nem com a referência na ordem dele.
         verdict, _ = self._check(self._rows(1, 0.05), self._rows(), self._rows(20, 0.02))
         self.assertTrue(verdict.startswith("erro máximo"), verdict)
 
-    def test_error_on_well_conditioned_training_fails(self):
-        verdict, _ = self._check(self._rows(40, 0.05), self._rows(), self._rows())
-        self.assertTrue(verdict.startswith("erro máximo"), verdict)
-
-    def test_too_few_trusted_steps_fail(self):
-        verdict, _ = self._check(self._rows(5, 0.05), self._rows(), self._rows(3, 0.02))
+    def test_small_logic_bug_fails_even_if_close_to_numpy(self):
+        verdict, _ = self._check(self._rows(10, 5e-5), self._rows(), self._rows())
         self.assertTrue(verdict.startswith("erro máximo"), verdict)
 
     def test_small_difference_is_ok(self):
-        self.assertEqual(self._check(self._rows(10, 5e-5), self._rows(), self._rows())[0], "ok")
+        # Até 1e-4 da numpy, se bate com a referência na ordem do C.
+        self.assertEqual(self._check(self._rows(10, 5e-5), self._rows(), self._rows(10, 5e-5))[0], "ok")
+
+    def test_nan_in_the_c_order_reference_fails(self):
+        import numpy as np
+
+        verdict, _ = self._check(self._rows(), self._rows(), self._rows(3, np.nan))
+        self.assertTrue(verdict.startswith("erro máximo"), verdict)
 
 
 class Batches(unittest.TestCase):

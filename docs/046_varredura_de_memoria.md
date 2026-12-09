@@ -55,7 +55,7 @@ O script roda o `build_c_model`. Em seguida:
 | `op_sem_resolver_map` | Op que o gerador de firmware não sabe registrar. |
 | `invoke_no_pc_falhou` | O `.tflite` não roda nem no PC. |
 | `build_failure` | Erro no build/quantização ou no `build_c_model`. Inclui um modelo que derruba o processo de geração duas vezes sozinho. |
-| `c_diferente_da_referencia` | O modelo C erra contra a referência: RF com qualquer diferença; ODL com mais de 1e-3, ou com a classe prevista mudando, fora dos casos mal condicionados (ver abaixo). |
+| `c_diferente_da_referencia` | O modelo C erra contra a referência: RF com qualquer diferença; ODL quando não bate nem com a referência que soma na ordem do C (ver abaixo). |
 
 Avisos não reprovam o modelo:
 
@@ -123,22 +123,23 @@ modelos gerados que ainda não foram medidos vão direto para a sonda.
   alocação e segue a busca. O modelo ganha o aviso
   `tflm_aborta_com_arena_insuficiente`. Antes disso, esses modelos saíam como
   `sonda_no_output`.
-- **ODL:** o C soma em sequência e o numpy usa BLAS. Em float32, o Adam amplifica
-  essa diferença. Num ODL 40→128→32→32→10, o erro começa em ~3e-7, estabiliza em
-  ~2e-5 após ~30 passos e a classe prevista é a mesma em 300 de 300 passos.
-  Por isso a tolerância é 1e-4, e entre 1e-4 e 1e-3 com a mesma classe conta
-  como aviso.
+- **ODL:** o C soma em sequência (float32, um termo por vez, o bias primeiro) e
+  o numpy, em blocos. A checagem compara o C com uma referência que faz a mesma
+  conta na ordem de soma do C (`accumulate="sequential"`). Como o `run_on_host`
+  compila com `-ffp-contract=off`, o C fica a no máximo 3e-7 dela (324 modelos
+  da varredura, 222 bit a bit), até em treino caótico. Acima de 1e-5, é falha.
+  A referência numpy só classifica: até 1e-4 é `ok`; até 1e-3 com a mesma
+  classe, aviso de arredondamento; acima, aviso
+  `treino_mal_condicionado_em_float32`.
 - **ODL mal condicionado:** com lr alto, batch 1 e tanh (SGD com lr 0,03 e três
-  camadas, ou Adam com tanh saturado), duas implementações float32 corretas da
-  mesma conta, que só arredondam as somas de jeitos diferentes, chegam a
-  terminar a 0,38 uma da outra em 64 passos. Quando o C passa da tolerância, a
-  checagem roda uma segunda referência, que acumula os produtos em float64 e
-  arredonda para float32, e olha só os passos em que as duas referências ainda
-  concordam (até 1e-4). Se elas chegam a discordar antes do fim, se o C
-  concorda nesses passos (até 1e-3) e se são pelo menos 8 passos, é aviso;
-  senão, falha. Bugs injetados no C (derivada da tanh ou da sigmoid
-  errada) falham já nesses primeiros passos, inclusive nos modelos mal
-  condicionados.
+  camadas; Adam com lr 0,03 ou tanh saturado; momentum com leaky_relu), o treino
+  amplifica o arredondamento, e o C chega a terminar a 1,0 da referência numpy
+  em 64 passos. O aviso importa para a placa: com outra libm (newlib) e FMA, o
+  treino no aparelho também vai divergir do PC. Bugs injetados no gerador
+  (derivada da tanh, da sigmoid ou da leaky_relu, correção de viés e eps do
+  Adam, escala do batch) erram por 3e-3 a 1,0 contra a referência na ordem do C.
+  Um deles não aparece: a derivada da sigmoid errada com `trainable = "last"`,
+  em que a derivada nem é usada.
 - **tanh/exp:** o `np.tanh` e o `np.exp` do numpy em float32 erram o último bit
   em ~1/3 das entradas. A `tanhf`/`expf` da libm, que o C usa, quase nunca.
   A referência do ODL calcula em float64 e arredonda; antes disso, Adam com tanh
