@@ -245,7 +245,8 @@ def host_compiler() -> str | None:
     return None
 
 
-def run_on_host(cmodel: CModel, inputs: np.ndarray, *, opt: str = "-O2", workdir: Path | None = None) -> HostRun:
+def run_on_host(cmodel: CModel, inputs: np.ndarray, *, opt: str = "-O2", workdir: Path | None = None,
+                extra_flags: tuple[str, ...] = ()) -> HostRun:
     """Compila o modelo C com o compilador do PC e roda as amostras pelo harness."""
     cxx = host_compiler()
     if cxx is None:
@@ -262,7 +263,7 @@ def run_on_host(cmodel: CModel, inputs: np.ndarray, *, opt: str = "-O2", workdir
         (work / "output.h").write_text(_HOST_OUTPUT_H)
         (work / "host_main.cpp").write_text(_HOST_MAIN_CPP)
         exe = work / "host_model"
-        cmd = [cxx, "-std=c++17", opt, "-ffp-contract=off", "-I", str(work),
+        cmd = [cxx, "-std=c++17", opt, "-ffp-contract=off", *extra_flags, "-I", str(work),
                str(work / "model.cpp"), str(work / "host_main.cpp"), "-o", str(exe), "-lm"]
         result = subprocess.run(cmd, capture_output=True, text=True)
         if result.returncode != 0:

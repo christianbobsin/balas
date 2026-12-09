@@ -273,6 +273,71 @@ class OdlMlpCModel(unittest.TestCase):
                 self.assertEqual(sizes["ram"], cm.metrics["memory"]["total_ram"])
 
 
+SANITIZE = ("-fsanitize=address,undefined,float-cast-overflow", "-fno-sanitize-recover=all", "-g")
+
+
+def _sanitizers_work() -> bool:
+    cxx = c_models.host_compiler()
+    if cxx is None:
+        return False
+    with tempfile.TemporaryDirectory() as tmp:
+        src = Path(tmp) / "t.cpp"
+        src.write_text("int main() { return 0; }\n")
+        import subprocess
+
+        return subprocess.run([cxx, *SANITIZE, str(src), "-o", str(Path(tmp) / "t")],
+                              capture_output=True).returncode == 0
+
+
+@unittest.skipUnless(HAS_SKLEARN and HAS_GXX and _sanitizers_work(), "precisa de g++ com ASan/UBSan")
+class HostileInputsUnderSanitizers(unittest.TestCase):
+    """NaN, inf e valores fora de [0, 1] não podem causar comportamento indefinido no C gerado.
+
+    Achou um bug real (12/2026): no RF int16, NaN passava pela saturação e o cast
+    para int16_t era indefinido.
+    """
+
+    VALUES = [np.nan, np.inf, -np.inf, 1e30, -1e30, 2.0, -1.0, 0.0, 1.0]
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp())
+        cls.env = mock.patch.dict(os.environ, {"ASAN_OPTIONS": "detect_leaks=0",
+                                               "UBSAN_OPTIONS": "halt_on_error=1"})
+        cls.env.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.env.stop()
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_random_forest(self):
+        rf = get_builder_module("ce_random_forest")
+        rng = np.random.default_rng(0)
+        for layout in rf.LAYOUTS:
+            for dtype in rf.THRESHOLD_DTYPES:
+                for voting in rf.VOTINGS:
+                    with self.subTest(layout=layout, dtype=dtype, voting=voting):
+                        cm = rf.build_c_model(dict(SMALL_DATA, n_estimators=3, max_depth=5, layout=layout,
+                                                   threshold_dtype=dtype, voting=voting, timing_repeats=2),
+                                              "h", self.tmp)
+                        x = np.stack([np.full(cm.n_inputs, v, dtype=np.float32) for v in self.VALUES]
+                                     + [rng.choice(self.VALUES, size=cm.n_inputs).astype(np.float32)
+                                        for _ in range(20)])
+                        run = c_models.run_on_host(cm, x, opt="-O1", extra_flags=SANITIZE)
+                        np.testing.assert_array_equal(run.outputs, cm.reference(x))
+
+    def test_odl_labels(self):
+        odl = get_builder_module("ce_odl_mlp")
+        for combo in (dict(), dict(optimizer="adam", batch_size=4), dict(hidden_layers=0, trainable="last")):
+            with self.subTest(**combo):
+                cm = odl.build_c_model(dict(SMALL_DATA, pretrain_epochs=1, **combo), "h", self.tmp)
+                x = cm.sample_pool[:12].copy()
+                x[:6, -1] = [np.nan, -5, 1e9, 9.7, -np.inf, np.inf]
+                run = c_models.run_on_host(cm, x, opt="-O1", extra_flags=SANITIZE)
+                self.assertTrue(np.isfinite(run.outputs[:6]).all())
+
+
 class BoardIntegration(unittest.TestCase):
     """Build dos modelos C nas placas (só o que dá para checar sem compilar o firmware)."""
 
