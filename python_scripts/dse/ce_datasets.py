@@ -48,6 +48,17 @@ TON_IOT_CLASS_COUNTS = {
 TON_IOT_FEATURES = 40  # 45 colunas - ts, src_ip, dst_ip - label - type
 
 
+def require_sklearn():
+    """Importa o scikit-learn ou explica como instalar (vira build_failure no loop)."""
+    try:
+        import sklearn  # noqa: F401
+    except ImportError as exc:
+        raise ImportError(
+            "scikit-learn não está instalado (ce_random_forest e ce_odl_mlp precisam dele): "
+            "rode 'uv sync' na raiz do balas ou 'pip install scikit-learn'"
+        ) from exc
+
+
 @dataclass
 class TabularData:
     x_train: np.ndarray
@@ -90,6 +101,7 @@ def synthetic_ton_iot(
     test_fraction: float,
     seed: int,
 ) -> TabularData:
+    require_sklearn()
     from sklearn.datasets import make_classification
     from sklearn.model_selection import train_test_split
 
@@ -138,6 +150,7 @@ def load_ton_iot(path: Path, target: str, n_samples: int, test_fraction: float, 
     """
     import csv
 
+    require_sklearn()
     from sklearn.model_selection import train_test_split
 
     if target not in ("type", "label"):
