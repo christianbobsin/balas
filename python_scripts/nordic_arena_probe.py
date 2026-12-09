@@ -40,6 +40,10 @@ PROBE_APP = REPO_ROOT / "cpp-project" / "nordic-arena-probe"
 LINE = re.compile(r"PROBE name=(\S+) status=(\S+)(.*)")
 
 
+class ProbeBuildError(RuntimeError):
+    """O west build da sonda falhou (a mensagem traz o fim do log)."""
+
+
 def _find_qemu() -> str:
     env = os.environ.get("QEMU_SYSTEM_ARM")
     if env:
@@ -85,8 +89,7 @@ def build(models_dir: Path, build_dir: Path, max_arena: int) -> Path:
     ]
     result = subprocess.run(cmd, capture_output=True, text=True)
     if result.returncode != 0:
-        sys.stderr.write(result.stdout[-4000:] + result.stderr[-4000:])
-        raise SystemExit("build da sonda falhou")
+        raise ProbeBuildError(result.stdout[-4000:] + result.stderr[-4000:])
     return build_dir / "zephyr" / "zephyr.elf"
 
 
@@ -158,7 +161,11 @@ def main() -> None:
         chunk = models[start:start + args.batch]
         models_dir = work / f"models_{start}"
         write_models_header(chunk, models_dir)
-        elf = build(models_dir, work / "build", args.max_arena)
+        try:
+            elf = build(models_dir, work / "build", args.max_arena)
+        except ProbeBuildError as exc:
+            sys.stderr.write(str(exc))
+            raise SystemExit("build da sonda falhou") from exc
         lines = run(elf, args.timeout)
         got = parse(lines)
         missing = [name for name, _, _ in chunk if name not in got]
