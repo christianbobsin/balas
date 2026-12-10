@@ -3,7 +3,6 @@
 #include <zephyr/devicetree.h>
 #include <zephyr/drivers/gpio.h>
 
-#include "input.h"
 #include "model.h"
 #include "output.h"
 #include "serial_io.h"
@@ -31,18 +30,29 @@ int main()
     balas_runtime_stage = 2;
     MyModel model;
     balas_runtime_stage = 3;
-    ModelInput input(model.get_input_size());
+    // Sem buffer de entrada: read_input() quantiza a entrada float32 em blocos
+    // direto no tensor int8 da arena (antes: new float[] de 4x o tensor no heap).
     balas_runtime_stage = 4;
     ModelOutput output(model.get_output_size());
     balas_runtime_stage = 5;
 
     while (true) {
-        serial_read(reinterpret_cast<uint8_t *>(input.data), input.size);
+        const bool input_ok = model.read_input();
         balas_runtime_stage = 6;
         gpio_pin_toggle_dt(&status_led);
-        start_timing();
-        const bool inference_ok = model.run_inference(input, output);
-        int32_t inference_time_us = inference_ok ? stop_timing() : -1;
+        // Cronometra só a inferência (TG2 / MLPerf Tiny): sem quantização e
+        // desquantização, como na NXP.
+        bool inference_ok = false;
+        int32_t inference_time_us = -1;
+        if (input_ok) {
+            start_timing();
+            inference_ok = model.invoke();
+            const int32_t elapsed_us = stop_timing();
+            if (inference_ok) {
+                inference_time_us = elapsed_us;
+            }
+        }
+        model.get_output(output);
         balas_runtime_stage = inference_ok ? 7 : 0xE007;
         serial_write(reinterpret_cast<const uint8_t *>(&inference_time_us), sizeof(inference_time_us));
     }

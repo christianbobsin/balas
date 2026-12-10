@@ -51,21 +51,16 @@ MyModel::MyModel()
     output_buffer[0].data = AI_HANDLE_PTR(output_s8);
 }
 
-void MyModel::run_inference(ModelInput &input, ModelOutput &output)
+void MyModel::read_input()
 {
-    const int input_float_count = input.size / static_cast<int>(sizeof(float));
-    if (input_float_count != AI_BALAS_MODEL_IN_1_SIZE || output.size < AI_BALAS_MODEL_OUT_1_SIZE) {
-        while (1) {
-        }
-    }
+    serial_read_quantized(input_s8, AI_BALAS_MODEL_IN_1_SIZE, 1.0F, -128);
+}
 
+void MyModel::invoke()
+{
 #if defined(BALAS_STM32_MODEL_BOOT_MARKER)
     uint8_t quantize_marker = 'Q';
     serial_write(&quantize_marker, 1U);
-#endif
-    float32_to_int8(input.data, input_s8, input_float_count, 1.0F, -128);
-
-#if defined(BALAS_STM32_MODEL_BOOT_MARKER)
     uint8_t invoke_marker = 'G';
     serial_write(&invoke_marker, 1U);
 #endif
@@ -79,6 +74,14 @@ void MyModel::run_inference(ModelInput &input, ModelOutput &output)
     uint8_t done_marker = 'D';
     serial_write(&done_marker, 1U);
 #endif
+}
+
+void MyModel::get_output(ModelOutput &output)
+{
+    if (output.size < AI_BALAS_MODEL_OUT_1_SIZE) {
+        while (1) {
+        }
+    }
     int8_to_float32(output_s8, output.data, AI_BALAS_MODEL_OUT_1_SIZE, 0.00390625F, -128);
 }
 

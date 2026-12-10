@@ -140,9 +140,10 @@ Os arquivos mais importantes sao:
   - carrega o modelo `.tflite` convertido para C
   - configura o `MicroMutableOpResolver`
   - aloca a `tensor_arena`
-  - quantiza entrada `float32 -> int8`
-  - executa `interpreter.Invoke()`
-  - dequantiza a saida
+  - `read_input()` le a entrada `float32` da serial e quantiza para `int8` em
+    blocos de 16 floats direto no tensor de entrada (sem buffer float na RAM)
+  - `invoke()` executa `interpreter.Invoke()` (so isso e cronometrado)
+  - `get_output()` dequantiza a saida
 
 - `automator.py`
   - orquestra o fluxo completo no computador
@@ -244,11 +245,17 @@ O computador envia os bytes crus de uma entrada `float32`.
 
 Na placa:
 
-1. `serial_read()` bloqueia ate receber todos os bytes esperados
+1. `model.read_input()` le a entrada em blocos de 16 floats e quantiza cada
+   bloco direto no tensor `int8` (a entrada nunca fica inteira em float na RAM)
 2. `start_timing()` inicia a medida
-3. `model.run_inference()` executa a inferencia
+3. `model.invoke()` executa a inferencia
 4. `stop_timing()` calcula o tempo em microssegundos
-5. `serial_write()` devolve 4 bytes com esse tempo
+5. `model.get_output()` dequantiza a saida (fora da medida)
+6. `serial_write()` devolve 4 bytes com esse tempo
+
+Como na tese (TG2, p. 38) e no MLPerf Tiny, so a inferencia e cronometrada: a
+quantizacao e a dequantizacao ficam fora. Nordic e STM32 seguem o mesmo fluxo
+desde 2026-12 (antes elas cronometravam tambem a quantizacao).
 
 Importante: neste firmware, a placa devolve somente o tempo de inferencia. Ela
 nao devolve a classe prevista nem o vetor de saida do modelo.

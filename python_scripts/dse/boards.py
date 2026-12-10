@@ -7,16 +7,14 @@ na placa real: compile.sh falha quando o modelo não cabe.
 Modelo de memória (o mesmo do firmware atual de cada placa):
 
 * Flash: firmware sem modelo + bytes do .tflite (model_data.h).
-* RAM: firmware sem arena + arena do TFLM + buffer de entrada em float32
-  (as três placas recebem float32 pela serial e alocam ``new float[n]``,
-  ou seja, 4 bytes por elemento de entrada).
-* Heap: o ``new float[n]`` sai do heap. STM32 (``_sbrk`` até a pilha) e Nordic
-  (picolibc com ``CONFIG_COMMON_LIBC_MALLOC_ARENA_SIZE=-1``) usam toda a RAM
-  livre. A NXP (``tflite-test``) tem heap fixo de 32 KB no ``.cproject``
-  (``Heap:Default;Post Data;0x8000``, configuração Debug usada pelo
-  compile.sh): a entrada float de qualquer VWW (>= 64x64x3 -> 48 KB) não cabe.
-  Para liberar, aumentar o heap no .cproject (ex.: 0x30000) e trocar
-  ``input_heap_bytes`` abaixo.
+* RAM: firmware sem arena + arena do TFLM. A entrada não ocupa RAM extra: o
+  host manda float32 pela serial e o firmware quantiza em blocos de 16 floats
+  direto no tensor int8 de entrada, que já fica dentro da arena
+  (``serial_read_quantized``). Até 2026-12 as três placas guardavam a entrada
+  inteira num ``new float[n]`` (4 B por elemento) no heap; isso fazia modelos
+  linkarem e travarem em runtime (Nordic) e barrava todo VWW na NXP, cujo heap
+  é fixo em 32 KB.
+* Heap: só sobra o buffer de saída (dezenas de bytes).
 
 Origem dos números (ver RELATORIO / docs):
 
@@ -28,8 +26,12 @@ Origem dos números (ver RELATORIO / docs):
   heap/stack e 1 MB de flash. RAM fora a arena estimada em ~10 KB (HAL + pilha +
   heap mínimo); o firmware ocupado de flash é estimado (sem build local).
 * nxp: SRAM principal de 384 KB (0x60000) e PROGRAM_FLASH0 de 1 MB no .cproject
-  (o MCUXpresso coloca .text/.rodata na primeira região de flash). Overhead de
-  firmware estimado (sem build local).
+  (o MCUXpresso coloca .text/.rodata na primeira região de flash). A placa tem
+  512 KB, mas o .cproject só põe dados na SRAM: SRAMX (96 KB, barramento de
+  código) e SRAMH (32 KB) ficam sem uso. Fora a arena, a SRAM perde o heap fixo
+  de 32 KB e a pilha de 16 KB (``Heap:Default;Post Data;0x8000&Stack:Default;
+  End;0x4000``, configuração Debug do compile.sh) e mais ~8 KB estimados de
+  .data/.bss do firmware (sem build local; confirmar com o -print-memory-usage).
 """
 
 from __future__ import annotations
@@ -49,8 +51,6 @@ class Board:
     firmware_ram_bytes: int
     measured: bool
     notes: str = ""
-    # Limite do heap de onde sai o buffer float de entrada (None = RAM livre).
-    input_heap_bytes: int | None = None
 
     @property
     def model_flash_budget(self) -> int:
@@ -69,10 +69,9 @@ BOARDS = {
         flash_bytes=1024 * KB,
         firmware_flash_bytes=120 * KB,
         ram_bytes=384 * KB,
-        firmware_ram_bytes=24 * KB,
+        firmware_ram_bytes=56 * KB,
         measured=False,
-        notes="Overhead estimado; região PROGRAM_FLASH0 (1 MB) do .cproject.",
-        input_heap_bytes=0x8000,
+        notes="Heap 32 KB + pilha 16 KB do .cproject + ~8 KB estimados; PROGRAM_FLASH0 (1 MB).",
     ),
     "stm32": Board(
         target="stm32",
@@ -126,13 +125,34 @@ def estimate_tflite_bytes(cost: dict) -> int:
     return max(int(cost["params"]), int(0.935 * cost["params"] + 27 * channels + 461 * ops - 485))
 
 
-def ram_required(arena_bytes: int, input_elements: int) -> int:
-    return int(arena_bytes) + 4 * int(input_elements)
+def ram_required(arena_bytes: int) -> int:
+    """RAM que o modelo pede além do firmware: só a arena (a entrada vive nela)."""
+    return int(arena_bytes)
 
 
-def fits(board: Board, tflite_bytes: int, arena_bytes: int, input_elements: int) -> dict:
+def fits(board: Board, tflite_bytes: int, arena_bytes: int) -> dict:
     flash_ok = tflite_bytes <= board.model_flash_budget
-    ram_ok = ram_required(arena_bytes, input_elements) <= board.ram_budget
-    heap_ok = board.input_heap_bytes is None or 4 * int(input_elements) <= board.input_heap_bytes
-    return {"flash_ok": flash_ok, "ram_ok": ram_ok, "heap_ok": heap_ok,
-            "fits": flash_ok and ram_ok and heap_ok}
+    ram_ok = ram_required(arena_bytes) <= board.ram_budget
+    return {"flash_ok": flash_ok, "ram_ok": ram_ok, "fits": flash_ok and ram_ok}
+
+
+def fit_failure_reason(board: Board, tflite_bytes: int, arena_bytes: int) -> str | None:
+    """Motivo legível de o modelo não caber na placa, ou None se couber.
+
+    Usado pelo loop de DSE para não compilar/gravar modelos que não cabem. A
+    arena é estática, então um modelo maior que a RAM também falharia no link;
+    o filtro evita o build e grava o motivo no CSV.
+    """
+    r = fits(board, tflite_bytes, arena_bytes)
+    if r["fits"]:
+        return None
+    parts = []
+    if not r["ram_ok"]:
+        need = ram_required(arena_bytes)
+        parts.append(f"RAM: arena {need} B > {board.ram_budget} B livres (faltam {need - board.ram_budget} B)")
+    if not r["flash_ok"]:
+        parts.append(
+            f"flash: modelo {int(tflite_bytes)} B > {board.model_flash_budget} B livres "
+            f"(faltam {int(tflite_bytes) - board.model_flash_budget} B)"
+        )
+    return f"{board.target}: " + "; ".join(parts)

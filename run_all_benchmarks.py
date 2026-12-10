@@ -16,7 +16,7 @@ from python_scripts.dse.config_loader import DRY_RUN_TARGET, load_dse_config
 from python_scripts.dse.sampling import sample_config
 
 # Prefixos gravados por run_continuous_experiment.py.
-_NON_CRITICAL_PREFIXES = ("build_failure:", "runtime_failure:")
+_NON_CRITICAL_PREFIXES = ("build_failure:", "runtime_failure:", "does_not_fit:")
 _SERIAL_FAILURE_PREFIX = "serial_failure:"
 RUNTIME_FAILURE_PREFIX = "runtime_failure:"
 COMPILE_ENV_ERROR = "compile.sh: env_error"
@@ -71,6 +71,8 @@ def is_critical_error(error_msg: str | None) -> bool:
       _LEGACY_COMPILE_ENV_ERRORS).
     - build_failure: (builder/conversão/estimativa) é determinístico: repetir não muda nada (False).
     - runtime_failure: falha na placa que se repetiu além do limite de tentativas (False).
+    - does_not_fit: arena + entrada (ou o .tflite) não cabem na placa; o modelo nem é
+      compilado. Determinístico (False).
     - Erro de deploy.sh, falha na serial ou qualquer outro erro: crítico (True).
     """
     if not error_msg or not error_msg.strip():
@@ -85,8 +87,8 @@ def is_critical_error(error_msg: str | None) -> bool:
 def is_runtime_failure_candidate(error_msg: str | None) -> bool:
     """Falha serial depois de um deploy bem-sucedido: pode ser do próprio modelo.
 
-    Ex.: arena que compila mas não cabe no AllocateTensors, buffer de entrada que
-    não cabe no heap, ou inferência mais lenta que o timeout. Esses casos se
+    Ex.: arena que compila mas não cabe no AllocateTensors, ou inferência mais
+    lenta que o timeout. Esses casos se
     repetem a cada tentativa, então viram resultado depois de N repetições.
     Erros de deploy.sh (placa desconectada, probe) nunca entram aqui.
     """

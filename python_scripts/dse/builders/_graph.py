@@ -278,6 +278,7 @@ class GraphSpec:
         # Dados para o modelo de overhead do TFLM (mesma fórmula do tflite_inspect).
         output_channels = 0
         max_scratch = 0
+        num_scratch = 0
         const_tensors = 0
         for node in self.nodes[1:]:
             if node.op in ("conv", "dwconv", "dense"):
@@ -289,13 +290,19 @@ class GraphSpec:
                     cin = self._by_name[node.inputs[0]].shape[-1]
                     if kh * kw > 1:
                         max_scratch = max(max_scratch, 2 * cin * kh * kw * 2)
+                        num_scratch += 1
                 elif node.op == "dwconv":
                     kh, kw = node.attrs["kernel"]
                     max_scratch = max(max_scratch, cout * kh * kw * 2)
+                    num_scratch += 1
             elif node.op == "avgpool":
                 max_scratch = max(max_scratch, self._by_name[node.inputs[0]].shape[-1] * 4)
+                num_scratch += 1
         num_tensors = len(sizes) + const_tensors
-        arena = tflm_arena_from_parts(planned, output_channels, num_tensors, len(ops), max_scratch)
+        arena = tflm_arena_from_parts(
+            planned, output_channels, num_tensors, len(ops), max_scratch,
+            planning_peak=tflm_planning_peak_bytes(num_tensors, len(first), num_scratch),
+        )
 
         return {
             "params": int(params),
@@ -362,7 +369,82 @@ def greedy_memory_plan(buffers) -> int:
     return max(offsets[i] + buffers[i][0] for i in range(n))
 
 
-def tflm_arena_from_parts(planned, output_channels, num_tensors, num_ops, max_scratch) -> int:
+# Arena extra de cada UNIDIRECTIONAL_SEQUENCE_LSTM int8 (estado int16) no kernel
+# CMSIS-NN do TFLM (tensorflow/lite/micro/kernels/cmsis_nn/unidirectional_sequence_lstm.cc),
+# que é o compilado na libtensorflow-microlite da NXP. Nada disso aparece como
+# tensor de ativação do grafo, então o planner não enxerga:
+#   - OpData persistente (OpDataLSTM + cmsis_nn_lstm_params): 912 B no Cortex-M33,
+#     medido com sizeof() compilando os headers de cpp-project/tflite-test/tensorflow
+#     com arm-none-eabi-g++ (OpDataLSTM = 688 B, cmsis_nn_lstm_params = 220 B).
+#   - 8 vetores persistentes de "kernel sum" (bias efetivo), int32 de tamanho S:
+#     entrada e recorrente de cada um dos 4 gates (CMSIS_NN_PortOpData).
+#   - 3 buffers de scratch int16 de B x S (temp1, temp2 e cell_state do CMSIS-NN).
+#   - Os dois tensores variáveis do estado (oculto int8 e célula int16, B x S),
+#     que o TFLM aloca na arena; o inspect_tflite os via como constantes.
+# Cada alocação do TFLM é alinhada a 16 B. Antes deste termo o pvf01 (S = 32)
+# era estimado em 5.168 B e travava na NXP; com o dobro da arena rodava.
+_LSTM_OPDATA_BYTES = 912
+
+
+def lstm_arena_bytes(batch: int, state: int) -> int:
+    """Arena que uma LSTM unidirecional int8 usa fora do grafo (ver comentário acima)."""
+    persistent = _align16(_LSTM_OPDATA_BYTES) + 8 * _align16(4 * state)
+    scratch = 3 * _align16(2 * batch * state)
+    variables = _align16(batch * state) + _align16(2 * batch * state)
+    return persistent + scratch + variables
+
+
+def batch_matmul_arena_bytes(lhs_shape, rhs_shape, adj_x: bool, adj_y: bool) -> int:
+    """Arena persistente de um BATCH_MATMUL int8 no TFLM.
+
+    O Prepare do kernel (cmsis_nn/batch_matmul.cc e o de referência) guarda uma
+    cópia transposta do LHS quando adj_x e do RHS quando *não* adj_y, cada uma
+    com um TfLiteEvalTensor (12 B) e o vetor de dims (4 + 4 x rank). No ecg01
+    (4 BATCH_MATMUL, RHS de 1 x 2 x 8 x 16 ou 1 x 2 x 16 x 8) são 1.216 B.
+    """
+    total = 0
+    for shape, copied in ((lhs_shape, adj_x), (rhs_shape, not adj_y)):
+        if copied:
+            total += _align16(12) + _align16(4 + 4 * len(shape)) + _align16(math.prod(shape))
+    return total
+
+
+# Pico temporário do planejamento de memória do TFLM. Em
+# MicroAllocator::CommitStaticMemoryPlan, antes de as ativações ocuparem a
+# arena, a "cabeça" da arena guarda ao mesmo tempo:
+#   - um AllocationInfo (24 B em 32 bits) por tensor do modelo, inclusive os
+#     constantes, e por pedido de scratch (AllocationInfoBuilder);
+#   - 40 B por buffer a planejar, ou seja, por ativação e por pedido de scratch
+#     (GreedyMemoryPlanner::per_buffer_size());
+#   - os pedidos de scratch (internal::ScratchBufferRequest, 12 B cada).
+# Tamanhos conferidos nos headers da libtensorflow-microlite da NXP. Em modelos
+# com muitos tensores pequenos (o ecg01 tem 86 tensores e ~1,8 KB de ativações)
+# esse pico passa das ativações: o ecg01 usava 10.660 B depois do
+# AllocateTensors(), mas só alocava com 12,7 a 13,3 KB de arena (07/12/2026).
+_ALLOCATION_INFO_BYTES = 24
+_PLANNER_BYTES_PER_BUFFER = 40
+_SCRATCH_REQUEST_BYTES = 12
+
+
+def tflm_planning_peak_bytes(num_tensors: int, num_activations: int, num_scratch: int) -> int:
+    """Cabeça da arena durante o planejamento de memória (ver comentário acima)."""
+    return (
+        _align16(_SCRATCH_REQUEST_BYTES * num_scratch)
+        + _align16(_ALLOCATION_INFO_BYTES * (num_tensors + num_scratch))
+        + _PLANNER_BYTES_PER_BUFFER * (num_activations + num_scratch)
+    )
+
+
+def tflm_arena_from_parts(
+    planned,
+    output_channels,
+    num_tensors,
+    num_ops,
+    max_scratch,
+    lstm_extra=0,
+    batch_matmul_extra=0,
+    planning_peak=0,
+) -> int:
     """Arena do TFLM ≈ ativações planejadas + persistente por canal + metadados + scratch.
 
     ``planned`` é o high-water mark do GreedyMemoryPlanner (``greedy_memory_plan``),
@@ -379,7 +461,12 @@ def tflm_arena_from_parts(planned, output_channels, num_tensors, num_ops, max_sc
     # 96 B/op (era 64): com 64, o menor IC da faixa ficava ~0,4% abaixo do pior
     # caso estimado para 32 bits (tail medido no TFLM 64 bits, escalado).
     metadata = 16 * num_tensors + 96 * num_ops
-    return _align16(_align16(planned) + persistent + metadata + max_scratch + 1024)
+    # A cabeça da arena precisa caber tanto as ativações (+ scratch) quanto o
+    # pico temporário do planejamento (tflm_planning_peak_bytes), que vem antes.
+    head = max(_align16(planned) + max_scratch, planning_peak)
+    # lstm_extra: soma de lstm_arena_bytes() das LSTMs do modelo (0 sem LSTM).
+    # batch_matmul_extra: soma de batch_matmul_arena_bytes() (0 sem BATCH_MATMUL).
+    return _align16(head + persistent + metadata + lstm_extra + batch_matmul_extra + 1024)
 
 
 # ---------------------------------------------------------------------------
@@ -482,11 +569,15 @@ def safe_tflite_filename(variant_name: str) -> str:
     return f"{sanitized}.tflite"
 
 
-def quantize_to_tflite(model, variant_name: str, tmp_dir: Path) -> Path:
+def quantize_to_tflite(model, variant_name: str, tmp_dir: Path, per_channel_dense: bool = False) -> Path:
     """Converte para TFLite int8 com calibração sintética determinística.
 
     Pesos e amostras aleatórios servem para medir MACs, latência e arena; a
     acurácia resultante não é representativa.
+
+    ``per_channel_dense`` quantiza os pesos das camadas densas por canal (uma
+    escala por neurônio de saída) em vez de por tensor. Só o ecg01 usa: ver o
+    comentário em ``ecg_classification.build_and_quantize_model``.
     """
     import numpy as np
     import tensorflow as tf
@@ -506,7 +597,7 @@ def quantize_to_tflite(model, variant_name: str, tmp_dir: Path) -> Path:
     converter.inference_output_type = tf.int8
     # Os .tflite oficiais têm FULLY_CONNECTED quantizado por tensor; o TF atual
     # quantiza camadas densas por canal por padrão.
-    converter._experimental_disable_per_channel_quantization_for_dense_layers = True
+    converter._experimental_disable_per_channel_quantization_for_dense_layers = not per_channel_dense
 
     # O export interno do Keras imprime centenas de linhas ("Saved artifact",
     # "Captures: TensorSpec...") no stdout a cada modelo; isso afogava o log do

@@ -1,6 +1,5 @@
 #pragma once
 
-#include "input.h"
 #include "output.h"
 
 #include "tensorflow/lite/micro/micro_interpreter.h"
@@ -19,8 +18,12 @@ private:
 
 public:
     MyModel();
-    bool run_inference(ModelInput &input, ModelOutput &output);
-    int get_input_size();
+    // Inferência em três etapas para cronometrar só invoke(), como na tese e no
+    // MLPerf Tiny: a quantização da entrada e da saída fica fora da medida.
+    // read_input() lê a entrada float32 da serial e quantiza direto no tensor.
+    bool read_input();
+    bool invoke();
+    void get_output(ModelOutput &output);
     int get_output_size();
     int get_arena_used_bytes();
 };

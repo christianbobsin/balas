@@ -123,7 +123,7 @@ MODELOS = {
             "sincronizado": "configs/vib.toml"},
     # ecg01 (item E3): tiny transformer (atenção com BATCH_MATMUL e TRANSPOSE).
     "ecg": {"referencia": "configs/new_workloads/ecg01_reference.toml",
-            "sincronizado": "configs/ecg.toml"},
+            "sincronizado": "configs/ecg01.toml"},
 }
 
 FIRMWARE_ORIGINAL_DIR = REPO_ROOT / "cpp-project" / "npu-tflite-test"

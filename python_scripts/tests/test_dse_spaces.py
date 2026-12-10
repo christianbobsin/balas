@@ -44,7 +44,7 @@ NEW_TOMLS = {
     "ad.toml": "anomaly_detection",
     "har.toml": "human_activity",
     "vib.toml": "vibration_anomaly",
-    "ecg.toml": "ecg_classification",
+    "ecg01.toml": "ecg_classification",
 }
 REFERENCE_TOMLS = {
     "cifar_10_reference.toml": "cifar_ten",
@@ -67,7 +67,10 @@ FORBIDDEN_OPS = {"SHAPE", "STRIDED_SLICE", "PACK", "MEAN", "GELU", "MAX_POOL_2D"
 ALLOWED_OPS = {"human_activity": {"MAX_POOL_2D"}, "ecg_classification": {"MEAN"}}
 # O ecg01 tem só 6 dimensões (sem largura por camada): o espaço é pequeno o
 # bastante para ser medido inteiro, em vez de estar na casa dos milhões.
-IN_BAND_RANGE = {"ecg.toml": (5_000, 20_000)}
+IN_BAND_RANGE = {"ecg01.toml": (5_000, 20_000)}
+# O ecg01 quantiza as Dense por canal para contornar o bug do kernel CMSIS-NN
+# da FULLY_CONNECTED (ver ecg_classification.py); os outros, por tensor.
+PER_CHANNEL_DENSE = {"ecg_classification"}
 # Spec balas do har01 (item E1; ver docs/new-benchmarks/har01.md).
 HAR_REFERENCE = {"macs": 452_992, "params": 9_926,
                  "ops": ["CONV_2D", "MAX_POOL_2D", "CONV_2D", "MAX_POOL_2D", "CONV_2D",
@@ -160,7 +163,9 @@ class TestAnalyticCost(unittest.TestCase):
     def test_ecg_reference_matches_spec(self):
         ecg = get_builder_module("ecg_classification")
         cost = ecg.estimate_cost({})
-        self.assertEqual((cost["params"], cost["macs"]), (4_713, 86_096))
+        # params = conta do Keras (com as BatchNorm), usada pelo params_ratio;
+        # params_tflite = tensores constantes do .tflite.
+        self.assertEqual((cost["params"], cost["params_tflite"], cost["macs"]), (4_805, 4_713, 86_096))
         self.assertEqual(len(cost["ops"]), 49)
         self.assertEqual(cost["ops"].count("BATCH_MATMUL"), 4)
         self.assertEqual(cost["ops"].count("TRANSPOSE"), 8)
@@ -169,7 +174,7 @@ class TestAnalyticCost(unittest.TestCase):
         # Ativação não fundida: um op a mais por bloco, só na FFN.
         self.assertEqual(ecg.estimate_cost({"activation": "tanh"})["ops"].count("TANH"), 2)
         with self.assertRaises(ValueError):
-            ecg.estimate_cost({"patch_size": 24})
+            ecg.estimate_cost({"patch_len": 24})
 
     def test_har_canonical_rules(self):
         har = get_builder_module("human_activity")
@@ -360,20 +365,13 @@ class TestConstrainedSampling(unittest.TestCase):
                 self.assertLessEqual(r["in_band_models"], hi)
                 self.assertGreater(r["distinct_models"], r["in_band_models"])
 
-    def test_nxp_heap_limit_blocks_vww_only(self):
-        import dataclasses
+    def test_nxp_fits_vww_without_input_buffer(self):
+        """A entrada é quantizada direto no tensor: o heap de 32 KB da NXP não barra mais o VWW.
 
-        from python_scripts.dse.boards import BOARDS
-
-        no_heap = {t: dataclasses.replace(b, input_heap_bytes=None) for t, b in BOARDS.items()}
+        Antes (buffer float de 4x no heap) nenhum VWW cabia na NXP.
+        """
         vww = analyze(CONFIGS / "vww.toml", samples=600, seed=2)
-        vww_free = analyze(CONFIGS / "vww.toml", samples=600, seed=2, boards=no_heap)
-        self.assertEqual(vww["fits_per_board"]["nxp"], 0.0)
-        self.assertGreater(vww_free["fits_per_board"]["nxp"], 0.8)
-        # Os outros benchmarks têm entrada pequena: o heap de 32 KB não muda nada.
-        ic = analyze(CONFIGS / "cifar_10.toml", samples=600, seed=2)
-        ic_free = analyze(CONFIGS / "cifar_10.toml", samples=600, seed=2, boards=no_heap)
-        self.assertEqual(ic["fits_per_board"], ic_free["fits_per_board"])
+        self.assertGreater(vww["fits_per_board"]["nxp"], 0.8)
 
 
 # ===========================================================================
@@ -439,6 +437,7 @@ class TestConfigCheckpointErrors(unittest.TestCase):
             "compile.sh: build_error (exit 1): Install it with: /x/nrfutil sdk-manager install v3.4.0": True,
             "build_failure: ValueError ...": False,
             "runtime_failure: serial_failure: Did not receive 4 bytes from device": False,
+            "does_not_fit: stm32: RAM: arena 212992 B > 120832 B livres (faltam 92160 B)": False,
             "Command '['./deploy.sh']' returned non-zero exit status 1.": True,
             "serial_failure: Did not receive 4 bytes from device": True,
             "Did not receive 4 bytes from device": True,
@@ -458,6 +457,41 @@ class TestConfigCheckpointErrors(unittest.TestCase):
         for bad in (-1, -161_010_189, 10**12):
             with self.assertRaises(RuntimeError):
                 validate_duration(bad)
+
+    def test_does_not_fit_reason_model_147(self):
+        """Modelo #147 do cifar_10 (hash c8902146fc8180e7): linkava na Nordic e travava.
+
+        Arena do stm32tflm e .tflite do dry-run de 150 iterações. Com a entrada
+        em float no heap (225.280 B) ele não cabia na Nordic; com a entrada
+        quantizada direto no tensor só a arena conta (212.992 <= 221.184 B).
+        """
+        from python_scripts.dse.boards import fit_failure_reason
+
+        arena, tflite = 212_992, 69_952
+        self.assertIsNone(fit_failure_reason(BOARDS["nordic"], tflite, arena))
+        self.assertIsNone(fit_failure_reason(BOARDS["nxp"], tflite, arena))
+        self.assertEqual(
+            fit_failure_reason(BOARDS["stm32"], tflite, arena),
+            "stm32: RAM: arena 212992 B > 120832 B livres (faltam 92160 B)",
+        )
+        self.assertEqual(
+            fit_failure_reason(BOARDS["nordic"], 2 * 1024 * 1024, 1000),
+            "nordic: flash: modelo 2097152 B > 872448 B livres (faltam 1224704 B)",
+        )
+
+    def test_fit_target_resolution(self):
+        from unittest import mock
+
+        from python_scripts.run_continuous_experiment import resolve_fit_target
+
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("BALAS_TARGET", None)
+            self.assertEqual(resolve_fit_target(None, False, "nordic"), "nordic")
+            self.assertIsNone(resolve_fit_target(None, True, "nxp"))  # dry-run sem placa: não bloqueia
+            self.assertEqual(resolve_fit_target("stm32", True, "stm32"), "stm32")
+            self.assertIsNone(resolve_fit_target("dryrun", True, "dryrun"))
+            os.environ["BALAS_TARGET"] = "nordic"
+            self.assertEqual(resolve_fit_target(None, True, "nordic"), "nordic")
 
     def test_float_fallback_rules(self):
         self.assertTrue(float_fallback("stm32", "tanh"))
@@ -526,19 +560,17 @@ class TestConfigCheckpointErrors(unittest.TestCase):
         for board in BOARDS.values():
             self.assertGreater(board.model_flash_budget, 0)
             self.assertGreater(board.ram_budget, 0)
-        # Referências do MLPerf Tiny devem caber em todas as placas, exceto a VWW:
-        # na STM32 pela RAM (buffer float de 110 KB + arena) e na NXP pelo heap
-        # fixo de 32 KB do .cproject, onde mora o ``new float[n]`` da entrada.
+        # Referências do MLPerf Tiny cabem em todas as placas. Até 2026-12 a VWW
+        # não cabia na STM32 (buffer float de 110 KB + arena) nem na NXP (heap
+        # fixo de 32 KB); a entrada agora é quantizada direto no tensor.
         from python_scripts.dse.boards import fits
 
         for benchmark in OFFICIAL:
             cost = get_builder_module(benchmark).estimate_cost({})
             for target, board in BOARDS.items():
-                r = fits(board, estimate_tflite_bytes(cost), cost["arena_estimate"], cost["input_elements"])
+                r = fits(board, estimate_tflite_bytes(cost), cost["arena_estimate"])
                 with self.subTest(benchmark=benchmark, target=target):
-                    vww = benchmark == "visual_wake_words"
-                    self.assertEqual(r["fits"], not (vww and target in ("stm32", "nxp")))
-                    self.assertEqual(r["heap_ok"], not (vww and target == "nxp"))
+                    self.assertTrue(r["fits"])
 
 
 # ===========================================================================
@@ -630,7 +662,8 @@ class TestRunAllBenchmarksLoop(unittest.TestCase):
 
     def test_compile_and_build_failures_are_kept(self):
         for err in ("compile.sh: memory_overflow (exit 1): region `RAM' overflowed by 12 bytes",
-                    "build_failure: ValueError: ..."):
+                    "build_failure: ValueError: ...",
+                    "does_not_fit: stm32: RAM: arena 3 B > 2 B livres (faltam 1 B)"):
             with self.subTest(err=err):
                 for f in self.tmp.glob("out*"):
                     f.unlink()
@@ -740,7 +773,9 @@ class TestGeneratedModels(unittest.TestCase):
 
         info = inspect_tflite(path)
         self.assertEqual(count_macs(str(path)), cost["macs"], f"{label}: MACs")
-        self.assertEqual(info["params"], cost["params"], f"{label}: params")
+        # O ecg01 usa a conta do Keras em "params" (filtro params_ratio) e traz a
+        # do .tflite em "params_tflite".
+        self.assertEqual(info["params"], cost.get("params_tflite", cost["params"]), f"{label}: params")
         self.assertEqual(info["ops"], cost["ops"], f"{label}: sequência de ops")
         # O pico do inspect alinha cada tensor a 16 B; o analítico não.
         self.assertLessEqual(abs(info["peak_activation_bytes"] - cost["peak_activation_bytes"]),
@@ -776,8 +811,12 @@ class TestGeneratedModels(unittest.TestCase):
             inputs = [int(i) for i in op["inputs"]]
             if op["op_name"] == "FULLY_CONNECTED":
                 self.assertTrue(len(inputs) > 2 and inputs[2] >= 0, f"{label}: FC sem bias")
-                self.assertEqual(len(tensors[inputs[1]]["quantization_parameters"]["scales"]), 1,
-                                 f"{label}: FC deveria ser por tensor")
+                scales = tensors[inputs[1]]["quantization_parameters"]["scales"]
+                if benchmark in PER_CHANNEL_DENSE:
+                    out_units = int(tensors[inputs[1]]["shape"][0])
+                    self.assertEqual(len(scales), out_units, f"{label}: FC deveria ser por canal")
+                else:
+                    self.assertEqual(len(scales), 1, f"{label}: FC deveria ser por tensor")
             elif op["op_name"] in ("CONV_2D", "DEPTHWISE_CONV_2D"):
                 self.assertGreater(len(tensors[inputs[1]]["quantization_parameters"]["scales"]), 1,
                                    f"{label}: conv deveria ser por canal")

@@ -1,6 +1,5 @@
 #include "main.h"
 
-#include "input.h"
 #include "model.h"
 #include "output.h"
 #include "serial_io.h"
@@ -53,39 +52,55 @@ int main(void)
     }
 #endif
 
-    ModelInput input(input_size_bytes);
+    // Sem buffer de entrada: read_input() quantiza a entrada float32 em blocos
+    // direto no tensor int8 (antes: new float[] de 4x o tensor no heap).
     ModelOutput output(output_size_bytes);
 
 #if defined(BALAS_STM32_MODEL_BOOT_MARKER)
-    serial_write(reinterpret_cast<uint8_t *>(&input.size), sizeof(input.size));
+    serial_write(reinterpret_cast<uint8_t *>(&input_size_bytes), sizeof(input_size_bytes));
 #endif
 
+    bool has_pending_result = false;
+    int pending_time_us = 0;
     while (1) {
-        HAL_GPIO_TogglePin(GPIOB, GPIO_PIN_0);
-        serial_read(reinterpret_cast<uint8_t *>(input.data), input.size);
-#if defined(BALAS_STM32_MODEL_BOOT_MARKER)
-        const uint8_t read_marker = 'R';
-        serial_write(const_cast<uint8_t *>(&read_marker), 1U);
-#endif
         // Rebuild the interpreter for every inference. This TFLM build corrupts
         // the persistent input-tensor metadata in the arena during Invoke(), so
         // a second Invoke() on the same interpreter would fault. Reconstructing
         // gives a clean arena each time, matching the verified "reset between
         // samples" behavior. AllocateTensors() runs outside start/stop_timing,
         // so it does not affect the measured inference latency.
+        //
+        // O modelo é montado ANTES de ler a entrada, porque read_input() quantiza
+        // direto no tensor dele. E a resposta da amostra anterior só sai depois
+        // disso: o host só manda a próxima entrada quando recebe a resposta, então
+        // nenhum byte chega enquanto o AllocateTensors() roda (a USART3 é lida por
+        // polling, sem FIFO, e perderia bytes).
         MyModel model;
+        if (has_pending_result) {
+            serial_write(reinterpret_cast<uint8_t *>(&pending_time_us), sizeof(pending_time_us));
+#if defined(BALAS_STM32_MODEL_BOOT_MARKER)
+            const uint8_t write_marker = 'W';
+            serial_write(const_cast<uint8_t *>(&write_marker), 1U);
+#endif
+        }
+
+        HAL_GPIO_TogglePin(GPIOB, GPIO_PIN_0);
+        model.read_input();
+#if defined(BALAS_STM32_MODEL_BOOT_MARKER)
+        const uint8_t read_marker = 'R';
+        serial_write(const_cast<uint8_t *>(&read_marker), 1U);
+#endif
+        // Cronometra só a inferência (TG2 / MLPerf Tiny): sem quantização e
+        // desquantização, como na NXP.
         start_timing();
-        model.run_inference(input, output);
+        model.invoke();
 #if defined(BALAS_STM32_MODEL_BOOT_MARKER)
         const uint8_t invoke_marker = 'V';
         serial_write(const_cast<uint8_t *>(&invoke_marker), 1U);
 #endif
-        int inference_time_us = stop_timing();
-        serial_write(reinterpret_cast<uint8_t *>(&inference_time_us), sizeof(inference_time_us));
-#if defined(BALAS_STM32_MODEL_BOOT_MARKER)
-        const uint8_t write_marker = 'W';
-        serial_write(const_cast<uint8_t *>(&write_marker), 1U);
-#endif
+        pending_time_us = stop_timing();
+        has_pending_result = true;
+        model.get_output(output);
     }
 }
 

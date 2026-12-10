@@ -53,19 +53,18 @@ MyModel::MyModel()
     }
 }
 
-void MyModel::run_inference(ModelInput &input, ModelOutput &output)
+void MyModel::read_input()
 {
     TfLiteTensor *in_t = interpreter.input_tensor(0);
-    TfLiteTensor *out_t = interpreter.output_tensor(0);
+    // Tensor int8: bytes == elementos; o host manda um float32 por elemento.
+    serial_read_quantized(in_t->data.int8, static_cast<int>(in_t->bytes), in_t->params.scale, in_t->params.zero_point);
+}
 
-    const int input_float_count = input.size / static_cast<int>(sizeof(float));
+void MyModel::invoke()
+{
 #if defined(BALAS_STM32_MODEL_BOOT_MARKER)
     uint8_t quantize_marker = 'Q';
     serial_write(&quantize_marker, 1U);
-#endif
-    float32_to_int8(input.data, in_t->data.int8, input_float_count, in_t->params.scale, in_t->params.zero_point);
-
-#if defined(BALAS_STM32_MODEL_BOOT_MARKER)
     uint8_t invoke_marker = 'G';
     serial_write(&invoke_marker, 1U);
     balas_tflm_conv_diag_reset();
@@ -87,6 +86,11 @@ void MyModel::run_inference(ModelInput &input, ModelOutput &output)
     uint8_t done_marker = 'D';
     serial_write(&done_marker, 1U);
 #endif
+}
+
+void MyModel::get_output(ModelOutput &output)
+{
+    TfLiteTensor *out_t = interpreter.output_tensor(0);
     int8_to_float32(out_t->data.int8, output.data, output.size, out_t->params.scale, out_t->params.zero_point);
 }
 

@@ -37,15 +37,10 @@ GEN_RESOLVER_OPS
 }
 
 
-void MyModel::run_inference(ModelInput& input, ModelOutput& output) {
-    set_input(input);
-    invoke();
-    get_output(output);
-}
-
-void MyModel::set_input(ModelInput& input) {
+void MyModel::read_input() {
     TfLiteTensor* in_t = interpreter.input_tensor(0);
-    float32_to_int8(input.data, in_t->data.int8, input.size, in_t->params.scale, in_t->params.zero_point);
+    // Tensor int8: bytes == elementos; o host manda um float32 por elemento.
+    serial_read_quantized(in_t->data.int8, (int)in_t->bytes, in_t->params.scale, in_t->params.zero_point);
 }
 
 void MyModel::invoke() {
