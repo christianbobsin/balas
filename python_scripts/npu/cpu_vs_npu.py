@@ -645,7 +645,48 @@ def gravar_firmware(tentativas: int = 3, timeout_s: float = 180) -> None:
     raise RuntimeError(f"deploy.sh falhou {tentativas}x: {ultimo}")
 
 
+class PlacaDesconectada(RuntimeError):
+    """A porta serial da placa sumiu: não adianta seguir para a próxima variante."""
+
+
+ESPERA_PORTA_S = 60
+
+
+def aguardar_porta(porta: str, espera_s: float = ESPERA_PORTA_S) -> bool:
+    """Espera a porta serial existir (uma reenumeração do USB leva alguns segundos)."""
+    if os.path.exists(porta):
+        return True
+    print(f"   porta {porta} sumiu; aguardando até {espera_s:g} s...")
+    limite = time.monotonic() + espera_s
+    while time.monotonic() < limite:
+        time.sleep(2)
+        if os.path.exists(porta):
+            print(f"   porta {porta} voltou")
+            return True
+    return False
+
+
 def gravar_e_medir(porta: str, log_path: Path, timeout_ocioso_s: float) -> dict:
+    """Como _gravar_e_medir, mas interrompe a execução se a placa sumir.
+
+    Em 08/12/2026 a placa desconectou no meio de um sincronizado do ecg e o
+    script seguiu por ~17 h gravando 5.625 linhas de "falha" (could not open
+    port). Agora, se a porta não existir (nem voltar em ESPERA_PORTA_S), sobe
+    PlacaDesconectada: a variante não é gravada no CSV e a execução para.
+    """
+    if not aguardar_porta(porta):
+        raise PlacaDesconectada(f"porta serial {porta} não existe (placa desconectada?)")
+    try:
+        return _gravar_e_medir(porta, log_path, timeout_ocioso_s)
+    except Exception as e:  # noqa: BLE001
+        # Falha ao abrir/ler a serial ou ao gravar: se foi porque a placa
+        # sumiu, para tudo; senão, é um erro desta variante.
+        if not aguardar_porta(porta):
+            raise PlacaDesconectada(f"porta serial {porta} sumiu durante a medição ({e})") from e
+        raise
+
+
+def _gravar_e_medir(porta: str, log_path: Path, timeout_ocioso_s: float) -> dict:
     """Grava o firmware e lê as linhas BALAS_* até BALAS_DONE.
 
     A serial é aberta ANTES da gravação para não perder o BALAS_BOOT do
@@ -1185,6 +1226,10 @@ def main() -> int:
     except KeyboardInterrupt:
         print("\nInterrompido. O que já foi medido está no CSV; rode de novo para continuar.")
         return 130
+    except PlacaDesconectada as e:
+        print(f"\nPARADO: {e}. A variante em andamento não foi gravada; o que já foi "
+              "medido está no CSV. Reconecte a placa e rode de novo para continuar.")
+        return 3
     return 0
 
 
@@ -1250,7 +1295,8 @@ class FilaModelo:
         try:
             linha = processar_variante(apelido, self.modo, iteracao, cfg, self.builder, config,
                                        hp_list, hash_id, variante, args, porta)
-        except KeyboardInterrupt:
+        except (KeyboardInterrupt, PlacaDesconectada):
+            # Sem linha no CSV: a variante é medida de novo quando a execução voltar.
             raise
         except Exception as e:  # noqa: BLE001
             print(f"   ERRO: {e}")
