@@ -295,10 +295,24 @@ def saida_no_pc(tflite_path: Path) -> bytes:
     """Roda o modelo original no TFLite do PC com a entrada do firmware."""
     import tensorflow as tf
 
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        interp = tf.lite.Interpreter(model_path=str(tflite_path))
-    interp.allocate_tensors()
+    def criar(**kw):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            it = tf.lite.Interpreter(model_path=str(tflite_path), **kw)
+        it.allocate_tensors()
+        return it
+
+    # Padrão: com o XNNPACK (como em todas as medições anteriores). Em alguns
+    # modelos o XNNPACK recusa o grafo ao preparar ("failed to create XNNPACK
+    # runtime"), embora o modelo seja válido: nesse caso usa os kernels de
+    # referência do TFLite, que são os mesmos do TFLM.
+    try:
+        interp = criar()
+    except RuntimeError as e:
+        if "XNNPACK" not in str(e):
+            raise
+        interp = criar(experimental_op_resolver_type=(
+            tf.lite.experimental.OpResolverType.BUILTIN_WITHOUT_DEFAULT_DELEGATES))
     inp = interp.get_input_details()[0]
     out = interp.get_output_details()[0]
     n = int(np.prod(inp["shape"])) * np.dtype(inp["dtype"]).itemsize
